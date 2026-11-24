@@ -9,6 +9,7 @@ const statsChannelService = require('./statsChannelService');
 const tagRewardService = require('./tagRewardService');
 const applicationFlowService = require('./applicationFlowService');
 const twitchSubService = require('./twitchSubService');
+const banService = require('./banService');
 const logger = require('../utils/logger');
 
 /**
@@ -24,6 +25,7 @@ let slowInterval = null;
 async function start() {
   await temporaryRoleService.restoreAll().catch((err) => logger.error('[scheduler] restore tempRoles:', err));
   await giveawayService.restoreAll().catch((err) => logger.error('[scheduler] restore giveaways:', err));
+  await banService.sweep().catch((err) => logger.error('[scheduler] tempban sweep:', err)); // während Offline-Zeit abgelaufene Zeitbanns
 
   if (interval) clearInterval(interval);
   interval = setInterval(() => {
@@ -33,6 +35,7 @@ async function start() {
     socialService.sweep().catch((err) => logger.error('[scheduler] social sweep:', err.message));
     applicationFlowService.sweep().catch((err) => logger.error('[scheduler] application sweep:', err.message));
     twitchSubService.sweep().catch((err) => logger.error('[scheduler] twitch subs sweep:', err.message));
+    banService.sweep().catch((err) => logger.error('[scheduler] tempban sweep:', err.message));
   }, 60_000);
 
   // Langsamer Sweep (alle 10 Min.): Statistik-Kanäle, Server-Tag-Belohnung

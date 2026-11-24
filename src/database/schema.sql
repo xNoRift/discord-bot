@@ -592,6 +592,28 @@ CREATE TABLE IF NOT EXISTS mod_warns (
 );
 CREATE INDEX IF NOT EXISTS idx_mod_warns_user ON mod_warns(guild_id, user_id);
 
+-- ---------- Ban-System: jeder Bann mit Grund, Dauer (Zeitbann) und Aufhebung ----------
+CREATE TABLE IF NOT EXISTS mod_bans (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id       TEXT NOT NULL,
+  user_id        TEXT NOT NULL,
+  user_tag       TEXT,
+  moderator_id   TEXT,
+  moderator_tag  TEXT,
+  reason         TEXT,
+  source         TEXT NOT NULL DEFAULT 'command', -- command | dashboard | warnlimit | external | import
+  soft           INTEGER NOT NULL DEFAULT 0,      -- 1 = Softban (sofort wieder entbannt)
+  delete_seconds INTEGER NOT NULL DEFAULT 0,
+  created_at     INTEGER NOT NULL,
+  expires_at     INTEGER,                         -- NULL = dauerhaft
+  active         INTEGER NOT NULL DEFAULT 1,
+  revoked_at     INTEGER,
+  revoked_by     TEXT,                            -- Tag/Name, 'expired' oder 'external'
+  revoke_reason  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mod_bans_user ON mod_bans(guild_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_mod_bans_active ON mod_bans(active, expires_at);
+
 -- ---------- Regeln: Abschnitte (je ein Button unter der Regel-Nachricht) ----------
 CREATE TABLE IF NOT EXISTS rule_sections (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,

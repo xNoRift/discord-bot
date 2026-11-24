@@ -67,6 +67,20 @@ Aufgebaut wie ein Bewerbungs-Bot: **Bewerbungen** (Formulare) · **Panels** · *
   **optional** (pro Bewerbung, sonst Server-Standard, sonst ohne Kategorie); optional öffnet sich der Chat
   automatisch, sobald eine Bewerbung eingeht
 
+### 🔨 Ban-System
+- **`/ban nutzer [grund] [dauer] [nachrichten]`** – dauerhaft oder als **Zeitbann** (`30m`, `12h`, `7d`, `2w` …),
+  wahlweise mit Löschen der Nachrichten (bis 7 Tage). Funktioniert auch für Nutzer, die nicht auf dem Server sind (User-ID)
+- **`/softban`** – bannen + sofort entbannen: Nutzer fliegt raus, Nachrichten der letzten 7 Tage werden gelöscht
+- **`/unban`** – mit Autovervollständigung aus der Ban-Liste · **`/bans liste`** (Suche, Seiten) · **`/bans info nutzer`** (Status + Verlauf)
+- **Zeitbanns laufen automatisch ab** – neustart-sicher, da der Ablauf in der DB steht (`mod_bans`)
+- **Jeder Bann ist ein Case** (#ID) mit Grund, Moderator, Quelle, Dauer und Aufhebung – erneutes Bannen aktualisiert den bestehenden Case
+- **DM an den Nutzer** (Embed mit Grund, Dauer und optionalem Hinweis zum Entbannungsantrag)
+- **Rollen-Hierarchie:** weder Bot noch Moderator können Mitglieder mit gleich hoher/höherer Rolle bannen; ignorierte Rollen sind immun
+- **Banns direkt über Discord** (Rechtsklick → Bannen, andere Bots) werden mitprotokolliert; mit *Audit-Log anzeigen* inkl. Moderator
+- **Dashboard → Moderation:** bannen/softbannen, Ban-Liste und Verlauf mit Suche, entbannen, Dauer ändern, **Abgleich mit Discord**
+  (übernimmt alte Banns), Einstellungen (Standard-Dauer, Standard-Nachrichtenlöschung, Grund-Pflicht, Entbann-Rollen)
+- Log-Ereignisse: *Bann / Zeitbann*, *Softban*, *Entbannung*, *Zeitbann abgelaufen*
+
 ### 📊 Dashboard
 - Discord-OAuth2-Login
 - Es werden nur Server angezeigt, auf denen du **Administrator** oder **Server verwalten** hast

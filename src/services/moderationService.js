@@ -70,7 +70,7 @@ function canUse(member, action, cfg) {
   return member.permissions.has(flag);
 }
 
-async function act(guild, { action, userId, reason, minutes, actorTag }) {
+async function act(guild, { action, userId, reason, minutes, actorTag, duration, deleteSeconds, source = 'dashboard' }) {
   if (!ACTIONS.includes(action)) throw new Error(L('Unbekannte Aktion.', 'Unknown action.'));
   if (!/^\d{5,25}$/.test(String(userId || ''))) throw new Error(L('Bitte eine gültige Discord-User-ID angeben.', 'Please provide a valid Discord user ID.'));
   const why = String(reason || '').trim().slice(0, 400) || L('Kein Grund angegeben', 'No reason given');
@@ -108,22 +108,14 @@ async function act(guild, { action, userId, reason, minutes, actorTag }) {
     if (cfg.dmOnAction) await member.send(L('Du wurdest von **{guild}** gekickt.\nGrund: {why}', 'You have been kicked from **{guild}**.\nReason: {why}', { guild: guild.name, why })).catch(() => null);
     await member.kick(auditReason);
     summary = L('{user} gekickt', '{user} kicked', { user: member.user.tag });
-  } else if (action === 'ban') {
-    assertBotCan(me, PermissionFlagsBits.BanMembers, L('Mitglieder bannen', 'Ban Members'));
-    const member = await guild.members.fetch(userId).catch(() => null);
-    if (member) {
-      assertHierarchy(me, member);
-      assertNotIgnored(cfg, member);
-      if (cfg.dmOnAction) await member.send(L('Du wurdest von **{guild}** gebannt.\nGrund: {why}', 'You have been banned from **{guild}**.\nReason: {why}', { guild: guild.name, why })).catch(() => null);
-    }
-    await guild.bans.create(userId, { reason: auditReason, deleteMessageSeconds: 0 });
-    summary = L('{user} gebannt', '{user} banned', { user: member?.user.tag || userId });
-  } else if (action === 'unban') {
-    assertBotCan(me, PermissionFlagsBits.BanMembers, L('Mitglieder bannen', 'Ban Members'));
-    await guild.bans.remove(userId, auditReason).catch(() => {
-      throw new Error(L('Dieser Nutzer ist nicht gebannt.', 'This user is not banned.'));
-    });
-    summary = L('Bann für {user} aufgehoben', 'Ban lifted for {user}', { user: userId });
+  } else if (action === 'ban' || action === 'unban') {
+    // Banns laufen über das Ban-System (Verlauf, Zeitbanns, eigenes Logging)
+    const banService = require('./banService');
+    const actor = { tag: actorTag };
+    const r = action === 'ban'
+      ? await banService.ban(guild, { userId, reason: why, duration, deleteSeconds, actor, source })
+      : await banService.unban(guild, { userId, reason: why, actor, source });
+    return r.summary;
   }
 
   await logService
@@ -181,7 +173,7 @@ async function warn(guild, { userId, reason, moderatorId, actorTag }) {
     const note = L('Warnlimit ({n}) erreicht', 'Warning limit ({n}) reached', { n: cfg.warnLimit });
     await act(guild, {
       action: cfg.warnLimitAction === 'timeout' ? 'timeout' : cfg.warnLimitAction,
-      userId, reason: note, minutes: cfg.warnLimitTimeoutMinutes, actorTag: L('Warnlimit', 'Warning limit'),
+      userId, reason: note, minutes: cfg.warnLimitTimeoutMinutes, actorTag: L('Warnlimit', 'Warning limit'), source: 'warnlimit',
     }).catch(() => { limitHit = null; });
     if (limitHit) modWarns.clear(guild.id, userId);
   }
@@ -222,4 +214,4 @@ async function purge(guild, channelId, count, filterUserId) {
   return deleted.size;
 }
 
-module.exports = { act, warn, purge, canUse, ACTIONS };
+module.exports = { act, warn, purge, canUse, assertHierarchy, assertNotIgnored, ACTIONS };

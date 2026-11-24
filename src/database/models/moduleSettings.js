@@ -56,6 +56,13 @@ const SCHEMAS = {
     warnLimit: [3, 'int:1:50'],
     warnLimitAction: ['timeout', 'enum:timeout|kick|ban'],
     warnLimitTimeoutMinutes: [60, 'int:1:40320'],
+    // Ban-System
+    banDeleteSeconds: [0, 'int:0:604800'],   // Standard: Nachrichten der letzten X Sekunden löschen (max. 7 Tage)
+    banRequireReason: [false, 'bool'],
+    banDefaultDuration: ['', 'text:20'],     // leer = dauerhaft, z. B. "7d"
+    banAppealText: ['', 'text:500'],         // Hinweis/Link zum Entbannungsantrag in der Bann-DM
+    banTrackExternal: [true, 'bool'],        // Banns über Discord direkt mitprotokollieren
+    unbanRoleIds: ['', 'text:600'],          // leer = wie Ban-Berechtigung
   },
   welcome: {
     joinTitle: ['', 'text:256'],

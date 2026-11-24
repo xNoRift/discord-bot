@@ -878,6 +878,95 @@ router.post(
 );
 
 /* ----------------------------------------------------------------
+ *  Ban-System – Liste, Verlauf, Bannen/Entbannen, Sync mit Discord
+ * ---------------------------------------------------------------- */
+
+const banService = require('../../src/services/banService');
+const modBans = require('../../src/database/models/modBans');
+
+router.get('/guilds/:guildId/moderation/bans', (req, res) => {
+  const q = String(req.query.q || '').slice(0, 60);
+  const list = req.query.status === 'history'
+    ? modBans.listHistory(req.params.guildId, { q, limit: 300 })
+    : modBans.listActive(req.params.guildId, { q, limit: 1000 });
+  res.json({ list, active: modBans.countActive(req.params.guildId) });
+});
+
+router.get('/guilds/:guildId/moderation/bans/:userId', (req, res) => {
+  if (!/^\d{5,25}$/.test(req.params.userId)) return res.status(400).json({ error: 'Ungültige User-ID.' });
+  res.json(banService.info(req.params.guildId, req.params.userId));
+});
+
+router.post(
+  '/guilds/:guildId/moderation/bans',
+  actionLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    try {
+      const r = await banService.ban(req.guild, {
+        userId: String(b.userId || '').trim(),
+        reason: b.reason,
+        duration: b.duration ?? '',
+        deleteSeconds: b.deleteSeconds,
+        soft: b.soft === true || b.soft === 'true',
+        actor: { id: req.session.user.id, tag: req.session.user.username },
+        source: 'dashboard',
+      });
+      res.json({ ok: true, summary: r.summary, ban: r.ban, dmSent: r.dmSent });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  }),
+);
+
+router.delete(
+  '/guilds/:guildId/moderation/bans/:userId',
+  actionLimiter,
+  asyncHandler(async (req, res) => {
+    try {
+      const r = await banService.unban(req.guild, {
+        userId: req.params.userId,
+        reason: req.body?.reason,
+        actor: { id: req.session.user.id, tag: req.session.user.username },
+        source: 'dashboard',
+      });
+      res.json({ ok: true, summary: r.summary });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  }),
+);
+
+router.patch(
+  '/guilds/:guildId/moderation/bans/:userId',
+  actionLimiter,
+  asyncHandler(async (req, res) => {
+    try {
+      const r = await banService.setDuration(req.guild, {
+        userId: req.params.userId,
+        duration: req.body?.duration ?? '',
+        actor: { id: req.session.user.id, tag: req.session.user.username },
+      });
+      res.json({ ok: true, summary: r.summary, ban: r.ban });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  }),
+);
+
+router.post(
+  '/guilds/:guildId/moderation/bans/sync',
+  actionLimiter,
+  asyncHandler(async (req, res) => {
+    try {
+      res.json({ ok: true, ...(await banService.syncFromDiscord(req.guild)) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  }),
+);
+
+/* ----------------------------------------------------------------
  *  Musik
  * ---------------------------------------------------------------- */
 

@@ -20,7 +20,8 @@
       <div class="field"><label>Mute-Berechtigung</label><div class="rolepick"><input type="hidden" name="muteRoleIds" /></div><small>Rollen für /mute und /unmute</small></div>
       <div class="field"><label>Warn-Berechtigung</label><div class="rolepick"><input type="hidden" name="warnRoleIds" /></div><small>Rollen für /warn und /warnings</small></div>
       <div class="field"><label>Kick-Berechtigung</label><div class="rolepick"><input type="hidden" name="kickRoleIds" /></div><small>Rollen für /kick</small></div>
-      <div class="field"><label>Ban-Berechtigung</label><div class="rolepick"><input type="hidden" name="banRoleIds" /></div><small>Rollen für /ban</small></div>
+      <div class="field"><label>Ban-Berechtigung</label><div class="rolepick"><input type="hidden" name="banRoleIds" /></div><small>Rollen für /ban, /softban und /bans</small></div>
+      <div class="field"><label>Entbann-Berechtigung</label><div class="rolepick"><input type="hidden" name="unbanRoleIds" /></div><small>Rollen für /unban – leer = wie Ban-Berechtigung</small></div>
     </div>
   </div>
 
@@ -30,6 +31,29 @@
     <div class="setting-row">
       <div class="setting-row__text"><b>DM-Nachricht bei Mod-Aktionen</b><span>Nutzer erhalten eine Direktnachricht, wenn sie verwarnt, stummgeschaltet, gekickt oder gebannt werden</span></div>
       <label class="toggle"><input type="checkbox" name="dmOnAction" /><span class="toggle__track"></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card__head"><h2><%- icon('lock') %> Ban-System</h2></div>
+    <p class="card__sub">Standardwerte für /ban und Banns hier im Dashboard. Zeitbanns werden automatisch aufgehoben – auch nach einem Neustart des Bots.</p>
+    <div class="col-2">
+      <div class="field"><label>Standard-Dauer</label><input name="banDefaultDuration" maxlength="20" placeholder="leer = dauerhaft" /><small>z. B. 12h, 7d, 2w – gilt, wenn bei /ban keine Dauer angegeben wird</small></div>
+      <div class="field"><label>Nachrichten löschen (Standard)</label>
+        <select name="banDeleteSeconds">
+          <option value="0">Nichts löschen</option><option value="3600">Letzte Stunde</option><option value="21600">Letzte 6 Stunden</option>
+          <option value="43200">Letzte 12 Stunden</option><option value="86400">Letzte 24 Stunden</option><option value="259200">Letzte 3 Tage</option><option value="604800">Letzte 7 Tage</option>
+        </select>
+      </div>
+    </div>
+    <div class="field"><label>Hinweis zum Entbannungsantrag</label><textarea name="banAppealText" rows="2" maxlength="500" placeholder="z. B. Entbannungsantrag: https://example.com/appeal"></textarea><small>Steht in der Bann-DM an den Nutzer (nur wenn „DM-Nachricht bei Mod-Aktionen“ an ist). Leer = kein Hinweis.</small></div>
+    <div class="setting-row">
+      <div class="setting-row__text"><b>Grund ist Pflicht</b><span>/ban und Dashboard-Banns ohne Grund werden abgelehnt</span></div>
+      <label class="toggle"><input type="checkbox" name="banRequireReason" /><span class="toggle__track"></span></label>
+    </div>
+    <div class="setting-row">
+      <div class="setting-row__text"><b>Banns über Discord mitprotokollieren</b><span>Banns per Rechtsklick in Discord (oder durch andere Bots) landen auch in der Ban-Liste und im Log. Mit „Audit-Log anzeigen“ wird der Moderator erkannt.</span></div>
+      <label class="toggle"><input type="checkbox" name="banTrackExternal" /><span class="toggle__track"></span></label>
     </div>
   </div>
 
@@ -65,11 +89,47 @@
       <button class="btn btn--sm" data-act="timeout" type="submit"><%- icon('clock', 'icon--sm') %> Timeout</button>
       <button class="btn btn--sm" data-act="untimeout" type="submit">Timeout aufheben</button>
       <button class="btn btn--sm btn--danger" data-act="kick" type="submit">Kicken</button>
-      <button class="btn btn--sm btn--danger" data-act="ban" type="submit">Bannen</button>
-      <button class="btn btn--sm" data-act="unban" type="submit">Entbannen</button>
     </div>
     <p class="muted" id="modActionStatus"></p>
   </form>
+</div>
+
+<div class="card" id="bans">
+  <div class="card__head"><h2><%- icon('lock') %> Banns</h2></div>
+  <p class="card__sub">Bannen per User-ID – funktioniert auch für Nutzer, die nicht (mehr) auf dem Server sind.</p>
+  <form id="banForm">
+    <div class="col-2">
+      <div class="field"><label>User-ID</label><input name="userId" inputmode="numeric" placeholder="123456789012345678" /></div>
+      <div class="field"><label>Dauer</label><input name="duration" maxlength="20" placeholder="leer = dauerhaft · z. B. 7d" /></div>
+    </div>
+    <div class="col-2">
+      <div class="field"><label>Grund</label><input name="reason" maxlength="400" placeholder="z. B. Werbung per DM" /></div>
+      <div class="field"><label>Nachrichten löschen</label>
+        <select name="deleteSeconds">
+          <option value="">Standard aus den Einstellungen</option>
+          <option value="0">Nichts löschen</option><option value="3600">Letzte Stunde</option><option value="21600">Letzte 6 Stunden</option>
+          <option value="43200">Letzte 12 Stunden</option><option value="86400">Letzte 24 Stunden</option><option value="259200">Letzte 3 Tage</option><option value="604800">Letzte 7 Tage</option>
+        </select>
+      </div>
+    </div>
+    <div class="row-inline" style="flex-wrap:wrap;margin-top:6px;">
+      <button class="btn btn--sm btn--danger" data-act="ban" type="submit"><%- icon('lock', 'icon--sm') %> Bannen</button>
+      <button class="btn btn--sm" data-act="soft" type="submit">Softban</button>
+      <span class="muted" id="banStatus"></span>
+    </div>
+    <small class="muted">Softban = bannen und sofort wieder entbannen: Der Nutzer fliegt raus, seine Nachrichten der letzten 7 Tage werden gelöscht, er kann aber wieder beitreten.</small>
+  </form>
+
+  <div class="row-inline" style="flex-wrap:wrap;gap:10px;margin-top:22px;">
+    <div class="tabs" id="banTabs">
+      <button class="tab is-active" type="button" data-status="active">Aktiv <span id="banCount"></span></button>
+      <button class="tab" type="button" data-status="history">Verlauf</button>
+    </div>
+    <input id="banSearch" type="search" placeholder="Suchen: Name, ID, Grund" style="flex:1;min-width:180px;max-width:320px;" />
+    <button class="btn btn--ghost btn--sm" id="banSync" type="button"><%- icon('refresh', 'icon--sm') %> Mit Discord abgleichen</button>
+  </div>
+  <p class="muted" style="margin:8px 0 0;">„Abgleichen“ übernimmt Banns, die schon vor dem Ban-System bestanden, in die Liste und schließt Einträge, die in Discord bereits aufgehoben sind.</p>
+  <div id="banList" style="margin-top:12px;"><div class="loading">Lädt…</div></div>
 </div>
 
 <div class="card">

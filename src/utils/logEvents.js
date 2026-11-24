@@ -72,8 +72,10 @@ const GROUPS = [
       ['mod_timeout', 'Timeout'],
       ['mod_untimeout', 'Timeout aufgehoben'],
       ['mod_kick', 'Kick'],
-      ['mod_ban', 'Bann'],
+      ['mod_ban', 'Bann / Zeitbann'],
+      ['mod_softban', 'Softban'],
       ['mod_unban', 'Entbannung'],
+      ['mod_ban_expired', 'Zeitbann abgelaufen'],
       ['mod_purge', 'Nachrichten gelöscht (Purge)'],
     ],
   },
@@ -118,8 +120,8 @@ const EN_EVENTS = {
   giveaway_create: 'Giveaway created', giveaway_end: 'Giveaway ended', giveaway_winners: 'Winners drawn',
   giveaway_reroll: 'Rerolled', giveaway_cancel: 'Giveaway cancelled', giveaway_role_granted: 'Winner role given',
   giveaway_role_removed: 'Winner role removed', giveaway_role_failed: 'Winner role failed',
-  mod_warn: 'Warning', mod_timeout: 'Timeout', mod_untimeout: 'Timeout removed', mod_kick: 'Kick', mod_ban: 'Ban',
-  mod_unban: 'Unban', mod_purge: 'Messages deleted (purge)',
+  mod_warn: 'Warning', mod_timeout: 'Timeout', mod_untimeout: 'Timeout removed', mod_kick: 'Kick', mod_ban: 'Ban / temp ban',
+  mod_softban: 'Softban', mod_ban_expired: 'Temp ban expired', mod_unban: 'Unban', mod_purge: 'Messages deleted (purge)',
   protection: 'Protection stepped in', autorole: 'Auto role given', suggestion: 'New suggestion',
 };
 
