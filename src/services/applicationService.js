@@ -86,7 +86,7 @@ function buildPanelMessage(panel, types) {
   if (cfg.imageUrl) embed.setImage(cfg.imageUrl);
   if (cfg.thumbnailUrl) embed.setThumbnail(cfg.thumbnailUrl);
 
-  if (panel.panel_type === 'select') {
+  if (panel.panel_type === 'select' || types.length > 25) { // mehr als 25 Buttons erlaubt Discord nicht -> Menü
     const rows = [];
     for (let i = 0; i < types.length && rows.length < 5; i += 25) {
       rows.push(
@@ -520,7 +520,16 @@ function chatCategoryId(type, settings) {
  * @param {{id:string}|null} staff  Teammitglied, das den Chat öffnet (null = automatisch bei Eingang)
  * @returns {Promise<{ channel, ticket, created: boolean }>}
  */
-async function openChat(guild, application, staff) {
+function openChat(guild, application, staff) {
+  // Klicken zwei Teammitglieder gleichzeitig, bekommen beide denselben Chat
+  if (!openingChats.has(application.id)) {
+    openingChats.set(application.id, openChatInner(guild, application, staff).finally(() => openingChats.delete(application.id)));
+  }
+  return openingChats.get(application.id);
+}
+const openingChats = new Map(); // Bewerbungs-ID -> Promise
+
+async function openChatInner(guild, application, staff) {
   const settings = settingsModel.get(guild.id);
   const embedColor = config.branding.color;
 

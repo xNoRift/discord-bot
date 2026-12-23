@@ -9,6 +9,8 @@ const statsChannelService = require('./statsChannelService');
 const tagRewardService = require('./tagRewardService');
 const applicationFlowService = require('./applicationFlowService');
 const twitchSubService = require('./twitchSubService');
+const levelService = require('./levelService');
+const client = require('../core/client');
 const logger = require('../utils/logger');
 
 /**
@@ -39,9 +41,11 @@ async function start() {
   if (slowInterval) clearInterval(slowInterval);
   slowInterval = setInterval(() => {
     statsChannelService.sweep().catch((err) => logger.error('[scheduler] stats sweep:', err.message));
+    levelService.voiceSweep(client).catch((err) => logger.error('[scheduler] Sprachzeit:', err.message));
     tagRewardService.sweep().catch((err) => logger.error('[scheduler] tag sweep:', err.message));
   }, 10 * 60_000);
 
+  levelService.voiceSweep(client).catch((err) => logger.error('[scheduler] Sprachzeit:', err.message));
   maintenanceService.start();
   logger.success('[scheduler] gestartet (Sweep alle 60s)');
 }

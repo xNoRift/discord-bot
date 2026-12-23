@@ -1,6 +1,7 @@
 'use strict';
 
-const { D } = require('../utils/i18n');
+const i18n = require('../utils/i18n');
+const { D } = i18n;
 const { fillTokens } = require('../utils/template');
 
 const moduleSettings = require('../database/models/moduleSettings');
@@ -111,13 +112,42 @@ async function onVoice(oldState, newState) {
 
   if (!wasIn && isIn) voiceJoined.set(key, Date.now());
   if (wasIn && !isIn) {
-    const since = voiceJoined.get(key);
+    await creditVoice(guild, member, cfg);
     voiceJoined.delete(key);
-    if (!since) return;
-    const minutes = Math.floor((Date.now() - since) / 60000);
-    if (minutes < 1) return;
-    const res = levels.addXp(guild.id, member.id, minutes * cfg.voiceXpPerMinute, { voiceMinutes: minutes });
-    if (res.leveledUp) await handleLevelUp(guild, member, res, cfg, null);
+  }
+}
+
+/** Volle Minuten seit dem letzten Stand gutschreiben (der Rest zählt weiter). */
+async function creditVoice(guild, member, cfg) {
+  const key = `${guild.id}:${member.id}`;
+  const since = voiceJoined.get(key);
+  if (!since) return;
+  const minutes = Math.floor((Date.now() - since) / 60000);
+  if (minutes < 1) return;
+  voiceJoined.set(key, since + minutes * 60000);
+  const res = levels.addXp(guild.id, member.id, minutes * cfg.voiceXpPerMinute, { voiceMinutes: minutes });
+  if (res.leveledUp) await handleLevelUp(guild, member, res, cfg, null);
+}
+
+/**
+ * Alle 10 Minuten (und beim Start): Sprachzeit zwischendurch gutschreiben und Mitglieder erfassen, die schon
+ * im Kanal saßen. Sonst ginge bei jedem Neustart die ganze Sprachzeit der laufenden Gespräche verloren.
+ */
+async function voiceSweep(client) {
+  for (const guild of client.guilds.cache.values()) {
+    const cfg = moduleSettings.get(guild.id, 'levels');
+    if (!cfg.enabled || !cfg.voiceXp) continue;
+    for (const state of guild.voiceStates.cache.values()) {
+      if (!state.channelId || state.channelId === guild.afkChannelId) continue;
+      const key = `${guild.id}:${state.id}`;
+      if (!voiceJoined.has(key)) {
+        voiceJoined.set(key, Date.now());
+        continue;
+      }
+      const member = state.member ?? (await guild.members.fetch(state.id).catch(() => null));
+      if (!member || member.user.bot) continue;
+      await i18n.runFor(guild.id, () => creditVoice(guild, member, cfg)).catch((err) => logger.warn(`[levels] Sprachzeit: ${err.message}`));
+    }
   }
 }
 
@@ -126,4 +156,4 @@ setInterval(() => {
   for (const [k, t] of cooldowns) if (t < cutoff) cooldowns.delete(k);
 }, 600_000).unref?.();
 
-module.exports = { onMessage, onVoice, adjustXp };
+module.exports = { onMessage, onVoice, voiceSweep, adjustXp };

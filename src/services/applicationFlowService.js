@@ -32,7 +32,7 @@ function questionEmbed(session, type, questions) {
   if (q.style === 'number') {
     const range = [q.min_length > 0 ? `min. ${q.min_length}` : '', q.max_length > 0 ? `max. ${q.max_length}` : ''].filter(Boolean).join(', ');
     hints.push(L('Antworte mit einer Zahl', 'Answer with a number') + (range ? ` (${range})` : ''));
-  } else if (q.style === 'choice') {
+  } else if (q.style === 'choice' && q.options.length) {
     hints.push(L('Wähle eine Option im Menü (oder schreibe sie)', 'Pick an option in the menu (or type it)'));
   } else if (q.min_length > 0 || q.max_length > 0) {
     const range = [q.min_length > 0 ? `${L('mind.', 'min.')} ${q.min_length}` : '', q.max_length > 0 ? `max. ${q.max_length}` : ''].filter(Boolean).join(', ');
@@ -40,7 +40,7 @@ function questionEmbed(session, type, questions) {
   }
   const e = new EmbedBuilder()
     .setColor(config.branding.color)
-    .setTitle(`📋 ${type.name} – Frage ${session.step + 1}/${questions.length}`)
+    .setTitle(`📋 ${type.name} – ${L('Frage', 'Question')} ${session.step + 1}/${questions.length}`)
     .setDescription(`**${q.label}**${q.description ? `\n${q.description}` : ''}`)
     .setFooter({ text: hints.join(' • ') });
   return e;
@@ -63,7 +63,7 @@ async function sendQuestion(user, session, type, questions) {
       );
     }
     if (q.options.length > 100) {
-      embed.setDescription(`${embed.data.description}\n\n**Weitere Antworten (schreibe sie einfach):**\n${q.options.slice(100).join(' · ').slice(0, 1500)}`);
+      embed.setDescription(`${embed.data.description}\n\n**${L('Weitere Antworten (schreibe sie einfach):', 'More answers (just type them):')}**\n${q.options.slice(100).join(' · ').slice(0, 1500)}`);
     }
   }
   components.push(cancelRow(session.id));
@@ -92,8 +92,9 @@ async function start(user, guild, type) {
       ],
     });
     await sendQuestion(user, session, type, questions);
-  } catch {
+  } catch (err) {
     appModel.deleteSession(session.id);
+    if (err.code !== 50007) logger.warn(`[application] DM-Start: ${err.message}`);
     throw new Error(L('Ich kann dir keine Direktnachricht schicken. Erlaube in den Privatsphäre-Einstellungen des Servers Direktnachrichten von Servermitgliedern und versuche es erneut.', 'I can\'t send you a direct message. Allow direct messages from server members in the server\'s privacy settings and try again.'));
   }
 }
@@ -103,14 +104,14 @@ function validate(q, raw) {
   const text = String(raw ?? '').trim();
   if (!text || text === '-') return q.required ? { error: L('Diese Frage ist ein Pflichtfeld – bitte antworte.', 'This question is required – please answer.') } : { value: '' };
 
-  if (q.style === 'choice') {
+  if (q.style === 'choice' && q.options.length) {
     const hit = q.options.find((o) => o.toLowerCase() === text.toLowerCase());
     return hit ? { value: hit } : { error: L('Bitte wähle eine der Optionen im Menü (oder schreibe sie genau so).', 'Please pick one of the options in the menu (or type it exactly).') };
   }
   if (q.style === 'number') {
     const n = Number(text.replace(',', '.'));
     if (!Number.isFinite(n)) return { error: L('Bitte antworte mit einer Zahl.', 'Please answer with a number.') };
-    if (q.min_length > 0 && n < q.min_length) return { error: `Die Zahl muss mindestens ${q.min_length} sein.` };
+    if (q.min_length > 0 && n < q.min_length) return { error: L('Die Zahl muss mindestens {n} sein.', 'The number must be at least {n}.', { n: q.min_length }) };
     if (q.max_length > 0 && n > q.max_length) return { error: L('Die Zahl darf höchstens {n} sein.', 'The number may be at most {n}.', { n: q.max_length }) };
     return { value: String(n) };
   }
@@ -159,7 +160,7 @@ async function acceptAnswer(user, session, value) {
 
 async function cancel(user, session, silent = false) {
   appModel.deleteSession(session.id);
-  if (!silent) await user.send({ embeds: [embeds.warning(L('Bewerbung abgebrochen', 'Application cancelled'), 'Du kannst jederzeit neu starten.')] }).catch(() => null);
+  if (!silent) await user.send({ embeds: [embeds.warning(L('Bewerbung abgebrochen', 'Application cancelled'), L('Du kannst jederzeit neu starten.', 'You can start again at any time.'))] }).catch(() => null);
 }
 
 /**
@@ -169,6 +170,11 @@ async function cancel(user, session, silent = false) {
 async function handleDm(message) {
   const session = appModel.getSessionByUser(message.author.id);
   if (!session) return false;
+  // In DMs gibt es keinen Server-Kontext -> Sprache des Servers nehmen, auf dem man sich bewirbt
+  return i18n.runFor(session.guild_id, () => handleSessionDm(message, session));
+}
+
+async function handleSessionDm(message, session) {
 
   if (session.expires_at < Date.now()) {
     await cancel(message.author, session, true);

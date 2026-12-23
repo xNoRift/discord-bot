@@ -5,6 +5,7 @@ const i18n = require('../utils/i18n');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const client = require('../core/client');
 const moduleSettings = require('../database/models/moduleSettings');
+const config = require('../../config/config');
 const logger = require('../utils/logger');
 const { L } = require('../utils/i18n');
 
@@ -20,6 +21,15 @@ const STATS = [
   { show: 'showRoles', id: 'rolesChannelId', label: () => L('🎭 Rollen', '🎭 Roles'), value: (g) => Math.max(0, g.roles.cache.size - 1) },
 ];
 
+/** Bots zählen geht nur mit vollständiger Mitgliederliste (nach dem Start kennt der Bot nur einen Teil). */
+const loadedAt = new Map(); // guildId -> Zeitpunkt
+async function loadMembers(guild, cfg) {
+  if (!cfg.showBots || !config.discord.intentGuildMembers) return;
+  if (guild.members.cache.size >= guild.memberCount || Date.now() - (loadedAt.get(guild.id) || 0) < 3600_000) return;
+  loadedAt.set(guild.id, Date.now());
+  await guild.members.fetch().catch((err) => logger.warn(`[stats] Mitglieder laden: ${err.message}`));
+}
+
 const nameOf = (stat, guild) => `${stat.label()}: ${stat.value(guild)}`;
 
 /** Legt fehlende Kanäle an, entfernt abgewählte und lässt vorhandene bestehen. */
@@ -31,6 +41,7 @@ async function create(guild) {
   const cfg = moduleSettings.get(guild.id, 'stats');
   if (!STATS.some((s) => cfg[s.show])) throw new Error('Bitte mindestens eine Statistik aktivieren und speichern.');
 
+  await loadMembers(guild, cfg);
   const patch = {};
   let created = 0;
   for (const stat of STATS) {
@@ -60,6 +71,7 @@ async function create(guild) {
 /** Aktualisiert die Kanalnamen, wenn sich der Wert geändert hat. */
 async function update(guild) {
   const cfg = moduleSettings.get(guild.id, 'stats');
+  await loadMembers(guild, cfg);
   for (const stat of STATS) {
     if (!cfg[stat.show] || !cfg[stat.id]) continue;
     const channel = guild.channels.cache.get(cfg[stat.id]);

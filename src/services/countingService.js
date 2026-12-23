@@ -14,6 +14,7 @@ const { L } = require('../utils/i18n');
 
 const NUMBER_RE = /^\s*(\d{1,15})\s*$/;
 const _panelThrottle = new Map(); // guildId -> letzter Panel-Edit (ms)
+const _panelPending = new Map(); // guildId -> Timer für die nachgeholte Aktualisierung
 
 function buildPanelEmbed(state) {
   const next = (state.current || 0) + 1;
@@ -79,8 +80,17 @@ async function postPanel(guild) {
 /** Panel aktualisieren – gedrosselt, Fehler werden verschluckt. */
 async function updatePanel(guild, state) {
   if (!state.panel_message_id || !state.panel_channel_id) return;
-  const last = _panelThrottle.get(guild.id) || 0;
-  if (Date.now() - last < 4000) return;
+  const wait = (_panelThrottle.get(guild.id) || 0) + 4000 - Date.now();
+  if (wait > 0) {
+    // Nachholen statt verwerfen – sonst bliebe nach der letzten Zahl ein alter Stand stehen
+    if (!_panelPending.has(guild.id)) {
+      _panelPending.set(guild.id, setTimeout(() => {
+        _panelPending.delete(guild.id);
+        updatePanel(guild, counting.get(guild.id)).catch(() => null);
+      }, wait));
+    }
+    return;
+  }
   _panelThrottle.set(guild.id, Date.now());
 
   const channel =

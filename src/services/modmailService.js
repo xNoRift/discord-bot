@@ -23,27 +23,33 @@ const { L } = require('../utils/i18n');
  */
 
 const NOTE_PREFIX = '//'; // Team-Nachricht mit diesem Präfix wird NICHT an den Nutzer weitergeleitet
-const CREATE_COOLDOWN_MS = 800; // Drossel nur fürs Ticket-Erstellen
-
-const lastCreate = new Map(); // userId -> letzter Erstell-Zeitpunkt
-const opening = new Set(); // userId -> läuft gerade eine Ticket-Erstellung
+const queues = new Map(); // userId -> Promise: Nachrichten eines Nutzers nacheinander verarbeiten
 
 function attachmentUrls(message) {
   return [...(message.attachments?.values() || [])].map((a) => a.url);
+}
+
+/** Text + Anhänge; bei Überlänge wird der Text gekürzt, nie die Anhang-Links. */
+function relayText(content, files) {
+  const links = files.join('\n').slice(0, 3500);
+  const text = String(content || '').slice(0, 4000 - links.length);
+  return [text, links].filter(Boolean).join('\n');
 }
 
 function relayEmbed({ name, iconURL, color, content, files }) {
   return new EmbedBuilder()
     .setColor(color)
     .setAuthor({ name: String(name).slice(0, 256), iconURL })
-    .setDescription([content, ...files].filter(Boolean).join('\n').slice(0, 4000) || L('*(kein Text)*', '*(no text)*'))
+    .setDescription(relayText(content, files) || L('*(kein Text)*', '*(no text)*'))
     .setTimestamp();
 }
 
+/** Schickt eine DM; liefert false, wenn sie nicht ankam (DMs gesperrt, Bot blockiert …). */
 async function dmUser(dmChannelId, payload) {
-  if (!dmChannelId) return;
+  if (!dmChannelId) return false;
   const dm = await client.channels.fetch(dmChannelId).catch(() => null);
-  if (dm) await dm.send(payload).catch(() => null);
+  if (!dm) return false;
+  return dm.send(payload).then(() => true, () => false);
 }
 
 /** Der eine konfigurierte Support-Server – oder null, wenn ModMail aus / nicht eingerichtet. */
@@ -185,17 +191,30 @@ async function openThread(user, firstContent, files = []) {
 }
 
 /** DM des Nutzers -> in seinen ModMail-Kanal spiegeln (oder Ticket öffnen). */
-async function relayDmToChannel(message) {
+function relayDmToChannel(message) {
+  // Schreibt jemand mehrere DMs schnell hintereinander, warten die späteren, bis das Ticket offen ist
+  const userId = message.author.id;
+  const job = (queues.get(userId) ?? Promise.resolve()).then(() => relayDm(message));
+  const tail = job.catch(() => null).finally(() => { if (queues.get(userId) === tail) queues.delete(userId); });
+  queues.set(userId, tail);
+  return job;
+}
+
+async function relayDm(message) {
   const userId = message.author.id;
   const existing = ticketsModel.findActiveModmailForUser(userId);
 
   if (existing) {
     const guild = client.guilds.cache.get(existing.guild_id);
+    let gone = !guild;
     const channel = guild
       ? guild.channels.cache.get(existing.channel_id) ??
-        (await guild.channels.fetch(existing.channel_id).catch(() => null))
+        (await guild.channels.fetch(existing.channel_id).catch((err) => { gone = err.code === 10003; return null; }))
       : null;
-
+    if (!channel && (!gone || guild?.available === false)) {
+      await message.react('⚠️').catch(() => null); // Discord-Störung: Ticket behalten, Nachricht kam nicht an
+      return;
+    }
     if (!channel) {
       // Kanal wurde entfernt -> Ticket schließen, damit die nächste DM neu startet
       ticketsModel.markDeleted(existing.id, client.user.id);
@@ -204,7 +223,7 @@ async function relayDmToChannel(message) {
         // reopenTicket meldet dem Nutzer per notifyStateChange, dass das Anliegen wieder offen ist
         await ticketService.reopenTicket(channel, { id: client.user.id, user: client.user }).catch(() => null);
       }
-      await channel
+      const sent = await channel
         .send({
           embeds: [
             relayEmbed({
@@ -217,8 +236,8 @@ async function relayDmToChannel(message) {
           ],
         })
         .catch(() => null);
-      ticketsModel.touch(existing.id);
-      await message.react('📨').catch(() => null);
+      if (sent) ticketsModel.touch(existing.id);
+      await message.react(sent ? '📨' : '⚠️').catch(() => null);
       return;
     }
   }
@@ -233,18 +252,10 @@ async function relayDmToChannel(message) {
     return;
   }
 
-  // Drossel + Sperre nur fürs Erstellen (Kanal-Erstellung ist teuer)
-  const now = Date.now();
-  if (now - (lastCreate.get(userId) || 0) < CREATE_COOLDOWN_MS) return;
-  if (opening.has(userId)) return;
-  lastCreate.set(userId, now);
-  opening.add(userId);
   try {
     await openThread(message.author, message.content, attachmentUrls(message));
   } catch (err) {
     await message.channel.send({ embeds: [embeds.error(undefined, friendlyOpenError(err))] }).catch(() => null);
-  } finally {
-    opening.delete(userId);
   }
 }
 
@@ -256,7 +267,7 @@ async function relayChannelToDm(message) {
   if (message.author.id === ticket.opener_id) return; // der Nutzer selbst schreibt hier nicht
   if ((message.content || '').startsWith(NOTE_PREFIX)) return; // interne Notiz
 
-  await dmUser(ticket.dm_channel_id, {
+  const sent = await dmUser(ticket.dm_channel_id, {
     embeds: [
       relayEmbed({
         name: `${message.member?.displayName || message.author.username} • ${i18n.forGuild(ticket.guild_id)('modmail.team_suffix')}`,
@@ -268,7 +279,12 @@ async function relayChannelToDm(message) {
     ],
   });
   ticketsModel.touch(ticket.id);
-  await message.react('📨').catch(() => null);
+  await message.react(sent ? '📨' : '⚠️').catch(() => null);
+  if (!sent) {
+    await message
+      .reply({ content: L('⚠️ Nicht zugestellt – der Nutzer nimmt keine Direktnachrichten vom Bot an.', '⚠️ Not delivered – the user does not accept direct messages from the bot.'), allowedMentions: { repliedUser: false } })
+      .catch(() => null);
+  }
 }
 
 /** Vom ticketService aufgerufen, nachdem ein ModMail-Ticket geschlossen/geöffnet/gelöscht wurde. */
