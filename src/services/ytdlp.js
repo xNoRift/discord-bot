@@ -69,9 +69,9 @@ async function info(input) {
   const raw = await run([...COMMON.filter((a) => a !== '--flat-playlist'), '--default-search', 'ytsearch', target]);
   const data = JSON.parse(raw);
   const v = data.entries ? data.entries[0] : data;
-  if (!v) throw new Error('Nichts gefunden.');
+  if (!v) throw new Error(L('Nichts gefunden.', 'Nothing found.'));
   return {
-    title: v.title || 'Unbekannt',
+    title: v.title || L('Unbekannt', 'Unknown'),
     url: v.webpage_url || v.original_url || input,
     duration: Math.round(v.duration || 0),
     live: Boolean(v.is_live),
@@ -102,7 +102,7 @@ async function searchBest(query, expectedSec = 0) {
     if (scored.length && scored[0].diff <= 15) pick = scored[0].e;
   }
   return {
-    title: pick.title || 'Unbekannt',
+    title: pick.title || L('Unbekannt', 'Unknown'),
     url: pick.url && pick.url.startsWith('http') ? pick.url : `https://www.youtube.com/watch?v=${pick.id}`,
     duration: Math.round(pick.duration || 0),
     live: false,
@@ -116,7 +116,7 @@ async function playlist(url, limit = 100) {
   const data = JSON.parse(raw);
   const entries = data.entries || [];
   return entries.map((e) => ({
-    title: e.title || 'Unbekannt',
+    title: e.title || L('Unbekannt', 'Unknown'),
     url: e.url && e.url.startsWith('http') ? e.url : `https://www.youtube.com/watch?v=${e.id}`,
     duration: Math.round(e.duration || 0),
     live: Boolean(e.is_live),
@@ -140,7 +140,8 @@ function stream(url) {
     { stdio: ['ignore', 'pipe', 'ignore'] },
   );
   p.on('error', () => p.stdout?.destroy());
-  return p.stdout;
+  // SIGKILL: yt-dlp hängt sonst im Schreiben fest, wenn niemand mehr liest
+  return { stdout: p.stdout, kill: () => { if (p.exitCode === null) p.kill('SIGKILL'); } };
 }
 
 module.exports = { available, info, searchBest, playlist, stream };

@@ -29,7 +29,7 @@ module.exports = {
         .map((t, i) => `\`${i + 1}.\` ${t.title}${t.live ? ' _(Live)_' : ` \`${music.fmtDuration(t.duration)}\``}`);
       const more = session.queue.length > 15 ? '\n' + L('… und **{n}** weitere', '… and **{n}** more', { n: session.queue.length - 15 }) : '';
       return interaction.reply({
-        embeds: [embeds.brand(L('🎶 Warteschlange', '🎶 Queue'), `**Jetzt:** ${session.current.title}\n\n${q.join('\n') || '_leer_'}${more}`)],
+        embeds: [embeds.brand(L('🎶 Warteschlange', '🎶 Queue'), `**${L('Jetzt', 'Now')}:** ${session.current.title}\n\n${q.join('\n') || L('_leer_', '_empty_')}${more}`)],
         flags: MessageFlags.Ephemeral,
       });
     }

@@ -10,6 +10,7 @@ const settingsModel = require('../database/models/settings');
 const stationsModel = require('../database/models/musicStations');
 const playlistsModel = require('../database/models/musicPlaylists');
 const { L } = require('../utils/i18n');
+const { assertPublicRedirects } = require('../utils/safeFetch');
 
 let BUILTIN_STATIONS = [];
 try {
@@ -101,6 +102,29 @@ function findStation(guildId, query) {
   );
 }
 
+/** Nur echte YouTube-Adressen (nicht jeder Link, in dem „youtube.com“ irgendwo vorkommt). */
+function isYouTubeUrl(input) {
+  try {
+    const host = new URL(input).hostname.toLowerCase();
+    return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stream-Links kommen von beliebigen Mitgliedern und werden vom Bot-Server geladen: interne Adressen ablehnen,
+ * auch wenn erst eine Weiterleitung dorthin führt.
+ */
+async function checkStreamUrl(url) {
+  try {
+    await assertPublicRedirects(url);
+  } catch (err) {
+    if (err.code === 'EBLOCKED') throw new Error(L('Dieser Link ist nicht erlaubt.', 'This link is not allowed.'));
+    // Sonstige Fehler (z. B. alte Radio-Server mit eigenem Protokoll) überlässt der Bot FFmpeg
+  }
+}
+
 /* ---------------------------------------------------------------- */
 
 class Session {
@@ -121,7 +145,9 @@ class Session {
     this.idleTimer = null;
     this.panelMessageId = null;
     this.destroyed = false;
-
+    this.moveOn = false; // true = aktueller Titel endet absichtlich/fehlerhaft -> auch bei Loop nicht wiederholen
+    this.loadId = 0; // zählt Ladevorgänge; ein überholter Ladevorgang (Skip währenddessen) wird verworfen
+    this.cleanup = null; // beendet die Prozesse (yt-dlp/FFmpeg) des laufenden Titels
     // player.stop() innerhalb von destroy() löst 'Idle' erst einen Tick später aus - die
     // destroyed-Sperre verhindert, dass das dann noch die Warteschlange weiterschaltet
     // oder das Panel überschreibt (z. B. nachdem der Bot gekickt/verschoben wurde).
@@ -132,7 +158,8 @@ class Session {
       if (this.destroyed) return;
       logger.warn(`[music] Player-Fehler (${this.guildId}): ${err.message}`);
       this._announce(L('⚠️ Fehler bei **{title}** – überspringe.', '⚠️ Error with **{title}** – skipping.', { title: this.current?.title || L('Titel', 'track') }));
-      this._next();
+      // Nicht selbst weiterschalten: der Player meldet direkt danach „Idle“ – sonst würden zwei Titel übersprungen
+      this.moveOn = true;
     });
   }
 
@@ -140,12 +167,18 @@ class Session {
     this.textChannelId = textChannelId || this.textChannelId;
     if (this.connection && this.voiceChannelId === voiceChannel.id) return;
     this.voiceChannelId = voiceChannel.id;
-    this.connection = voice.joinVoiceChannel({
+    const connection = voice.joinVoiceChannel({
       channelId: voiceChannel.id,
       guildId: this.guildId,
       adapterCreator: voiceChannel.guild.voiceAdapterCreator,
       selfDeaf: true,
     });
+    if (connection === this.connection) {
+      // Nur in einen anderen Kanal gewechselt: Listener und Player hängen schon an der Verbindung
+      await this._waitReady();
+      return;
+    }
+    this.connection = connection;
     this.connection.on(voice.VoiceConnectionStatus.Disconnected, async () => {
       try {
         await Promise.race([
@@ -153,11 +186,16 @@ class Session {
           voice.entersState(this.connection, voice.VoiceConnectionStatus.Connecting, 5000),
         ]);
       } catch {
-        this.destroy('⚠️ Verbindung zum Sprachkanal verloren.');
+        this.destroy(L('⚠️ Verbindung zum Sprachkanal verloren.', '⚠️ Lost the connection to the voice channel.'));
       }
     });
     this.connection.subscribe(this.player);
+    await this._waitReady();
+  }
+
+  async _waitReady() {
     await voice.entersState(this.connection, voice.VoiceConnectionStatus.Ready, 20000).catch(() => {
+      this.destroy(); // sonst gilt der Bot als verbunden und spielt ins Leere
       throw new Error(L('Konnte dem Sprachkanal nicht beitreten.', 'Could not join the voice channel.'));
     });
   }
@@ -175,13 +213,27 @@ class Session {
   }
 
   _onIdle() {
-    if (this.loop && this.current) {
+    // Wiederholen nur, wenn wirklich etwas lief – ein toter Stream würde sonst endlos neu gestartet
+    const played = (this.resource?.playbackDuration ?? 0) > 1000;
+    if (this.current && !played && !this.moveOn) {
+      this._announce(L('⚠️ **{title}** konnte nicht abgespielt werden – überspringe.', '⚠️ **{title}** could not be played – skipping.', { title: this.current.title }));
+    }
+    if (this.loop && this.current && played && !this.moveOn) {
       this.queue.unshift(this.current);
     }
     this._next();
   }
 
+  _stopSource() {
+    const fn = this.cleanup;
+    this.cleanup = null;
+    fn?.();
+  }
+
   async _next() {
+    const id = ++this.loadId;
+    this._stopSource();
+    this.moveOn = false;
     this.current = this.queue.shift() || null;
     this.paused = false;
     if (!this.current) {
@@ -192,13 +244,17 @@ class Session {
     }
     this._clearIdle();
     try {
-      this.resource = await this._createResource(this.current);
+      const { resource, cleanup } = await this._createResource(this.current);
+      if (id !== this.loadId || this.destroyed) return cleanup(); // währenddessen übersprungen/gestoppt
+      this.resource = resource;
+      this.cleanup = cleanup;
       this.resource.volume?.setVolume(this.volume);
       this.player.play(this.resource);
       this._tuneEncoder();
       this._resolveTrack(this.queue[0])?.catch(() => null); // nächsten Spotify-Titel vorab suchen -> keine Pause dazwischen
       this._sendOrUpdatePanel().catch((err) => logger.warn(`[music] Panel-Fehler: ${err.message}`));
     } catch (err) {
+      if (id !== this.loadId || this.destroyed) return undefined;
       logger.warn(`[music] Resource-Fehler: ${err.message}`);
       this._announce(L('⚠️ **{title}** konnte nicht abgespielt werden – überspringe.', '⚠️ **{title}** could not be played – skipping.', { title: this.current.title }));
       return this._next();
@@ -226,7 +282,7 @@ class Session {
   async _createResource(track) {
     if (track.source === 'spotify') await this._resolveTrack(track);
     if (track.source === 'youtube' || track.source === 'spotify') {
-      const src = ytdlp.stream(track.streamUrl || track.url);
+      const { stdout: src, kill } = ytdlp.stream(track.streamUrl || track.url);
       const ff = new prism.FFmpeg({
         args: [
           '-thread_queue_size', '4096',
@@ -241,10 +297,20 @@ class Session {
         ],
       });
       src.on('error', () => ff.destroy());
+      ff.on('error', () => kill());
       src.pipe(ff);
-      return voice.createAudioResource(ff, { inputType: voice.StreamType.Raw, inlineVolume: true });
+      return {
+        resource: voice.createAudioResource(ff, { inputType: voice.StreamType.Raw, inlineVolume: true }),
+        // Ohne das bliebe yt-dlp nach einem Skip im Hintergrund hängen (niemand liest mehr seine Ausgabe)
+        cleanup: () => {
+          src.unpipe(ff);
+          kill();
+          ff.destroy();
+        },
+      };
     }
     // Radio / direkte URL -> FFmpeg mit Reconnect
+    await checkStreamUrl(track.url);
     const transcoder = new prism.FFmpeg({
       args: [
         '-reconnect', '1',
@@ -261,7 +327,10 @@ class Session {
         '-ac', '2',
       ],
     });
-    return voice.createAudioResource(transcoder, { inputType: voice.StreamType.Raw, inlineVolume: true });
+    return {
+      resource: voice.createAudioResource(transcoder, { inputType: voice.StreamType.Raw, inlineVolume: true }),
+      cleanup: () => transcoder.destroy(),
+    };
   }
 
   /** Opus-Encoder auf die Bitrate des Sprachkanals heben + Fehlerkorrektur gegen Paketverlust. */
@@ -350,7 +419,7 @@ class Session {
     if (this.panelMessageId && ch) {
       try {
         const msg = await ch.messages.fetch(this.panelMessageId);
-        await msg.edit({ embeds: [embeds.brand('🎵 Musik', text)], components: [] });
+        await msg.edit({ embeds: [embeds.brand(L('🎵 Musik', '🎵 Music'), text)], components: [] });
         this.panelMessageId = null;
         return;
       } catch {
@@ -381,14 +450,16 @@ class Session {
 
   skip() {
     const skipped = this.current;
-    this.player.stop(true); // löst Idle -> _next aus
+    this.moveOn = true; // auch bei „Wiederholen“ zum nächsten Titel
+    if (this.player.state.status === voice.AudioPlayerStatus.Idle) this._next(); // Titel lädt noch
+    else this.player.stop(true); // löst Idle -> _next aus
     return skipped;
   }
 
   stop() {
     this.queue = [];
     this.loop = false;
-    this.player.stop(true);
+    this.skip();
   }
 
   pause() {
@@ -438,6 +509,8 @@ class Session {
     this.destroyed = true;
     this._clearIdle();
     if (reason) this._updatePanelIdle(reason).catch(() => null);
+    this.loadId++;
+    this._stopSource();
     try { this.player.stop(true); } catch { /* ignore */ }
     try { this.connection?.destroy(); } catch { /* ignore */ }
     sessions.delete(this.guildId);
@@ -496,7 +569,7 @@ function getOrCreate(guild) {
  */
 async function resolveTracks(guildId, query, requestedBy) {
   const q = String(query || '').trim();
-  if (!q) throw new Error('Bitte einen Suchbegriff oder Link angeben.');
+  if (!q) throw new Error(L('Bitte einen Suchbegriff oder Link angeben.', 'Please enter a search term or link.'));
   const noYt = L('YouTube ist auf diesem Server nicht verfügbar (yt-dlp fehlt). Radio-Sender und direkte Stream-URLs funktionieren.', 'YouTube is not available on this server (yt-dlp is missing). Radio stations and direct stream URLs work.');
 
   // Spotify: Titelliste von Spotify holen, Ton kommt später pro Titel von YouTube
@@ -519,7 +592,7 @@ async function resolveTracks(guildId, query, requestedBy) {
   }
 
   if (/^https?:\/\//i.test(q)) {
-    const isYouTube = /(?:youtube\.com|youtu\.be|music\.youtube\.com)/i.test(q);
+    const isYouTube = isYouTubeUrl(q);
     if (isYouTube) {
       if (!ytdlp.available()) throw new Error(noYt);
       const isPlaylist = /[?&]list=/.test(q) && !/[?&]v=/.test(q);
@@ -532,6 +605,7 @@ async function resolveTracks(guildId, query, requestedBy) {
       return { tracks: [{ ...v, source: 'youtube', requestedBy }], label: null };
     }
     // Nicht-YouTube-URL -> als Stream behandeln
+    await checkStreamUrl(q);
     return { tracks: [{ title: 'Stream', url: q, source: 'url', duration: 0, live: true, requestedBy }], label: null };
   }
 
@@ -556,9 +630,11 @@ async function resolveTracks(guildId, query, requestedBy) {
  */
 async function play_(guild, voiceChannel, textChannelId, query, requestedBy) {
   assertMusicAllowed(guild.id);
+  assertMusic();
+  // Erst suchen, dann beitreten – sonst sitzt der Bot nach einer erfolglosen Suche im Kanal herum
+  const { tracks, label } = await resolveTracks(guild.id, query, requestedBy);
   const session = getOrCreate(guild);
   await session.connect(voiceChannel, textChannelId);
-  const { tracks, label } = await resolveTracks(guild.id, query, requestedBy);
   const wasIdle = !session.current;
   const added = session.enqueue(tracks);
   await session.startIfIdle();
@@ -630,7 +706,7 @@ async function savePlaylist(guild, name, query, createdBy) {
     throw new Error(L('Es gibt auf diesem Server schon eine Playlist namens „{name}“. Lösche sie erst oder wähle einen anderen Namen.', 'A playlist named “{name}” already exists on this server. Delete it first or choose another name.', { name: n }));
   }
   if (playlistsModel.count(guild.id) >= MAX_PLAYLISTS) {
-    throw new Error(`Maximal ${MAX_PLAYLISTS} Playlists pro Server.`);
+    throw new Error(L('Maximal {n} Playlists pro Server.', 'At most {n} playlists per server.', { n: MAX_PLAYLISTS }));
   }
 
   let items;
@@ -677,6 +753,8 @@ module.exports = {
   play: play_,
   playStation,
   resolveTracks,
+  isYouTubeUrl,
+  Session,
   allStations,
   findStation,
   fmtDuration,

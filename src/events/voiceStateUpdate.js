@@ -19,7 +19,8 @@ module.exports = {
         if (session) {
           if (!newState.channelId) {
             session.destroy(L('🚪 Ich wurde aus dem Sprachkanal entfernt.', '🚪 I was removed from the voice channel.'));
-          } else if (oldState.channelId && newState.channelId !== oldState.channelId) {
+          } else if (oldState.channelId && newState.channelId !== oldState.channelId && newState.channelId !== session.voiceChannelId) {
+            // (Wechsel per /play oder /join in einen anderen Kanal ist gewollt – da steht der neue Kanal schon in der Session)
             session.destroy(L('🚪 Ich wurde in einen anderen Kanal verschoben – ich verlasse ihn wieder.', '🚪 I was moved to another channel – leaving it again.'));
           }
         }

@@ -16,7 +16,7 @@ module.exports = {
       .slice(0, 15)
       .map((t, i) => `\`${i + 1}.\` ${t.title}${t.live ? ' _(Live)_' : ` \`${music.fmtDuration(t.duration)}\``}`);
     const more = s.queue.length > 15 ? '\n' + L('… und **{n}** weitere', '… and **{n}** more', { n: s.queue.length - 15 }) : '';
-    const e = embeds.brand(L('🎶 Warteschlange', '🎶 Queue'), s.current ? `**Jetzt:** ${s.current.title}\n\n${lines.join('\n') || '_leer_'}${more}` : lines.join('\n') + more);
+    const e = embeds.brand(L('🎶 Warteschlange', '🎶 Queue'), s.current ? `**${L('Jetzt', 'Now')}:** ${s.current.title}\n\n${lines.join('\n') || L('_leer_', '_empty_')}${more}` : lines.join('\n') + more);
     return interaction.reply({ embeds: [e], flags: MessageFlags.Ephemeral });
   },
 };

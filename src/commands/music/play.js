@@ -39,7 +39,7 @@ module.exports = {
           : r.startedNow
             ? L('▶️ Spiele jetzt: **{title}**', '▶️ Now playing: **{title}**', { title: r.first.title })
             : L('➕ Zur Warteschlange: **{title}**', '➕ Added to queue: **{title}**', { title: r.first.title });
-      await interaction.editReply({ embeds: [embeds.success('🎵 Musik', msg)] });
+      await interaction.editReply({ embeds: [embeds.success(L('🎵 Musik', '🎵 Music'), msg)] });
     } catch (e) {
       await interaction.editReply({ embeds: [embeds.error(undefined, e.message)] });
     }
