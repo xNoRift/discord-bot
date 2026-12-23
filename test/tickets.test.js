@@ -118,3 +118,12 @@ test('Formular-Antworten kommen trotz langer Begrüßung vollständig an', async
   const all = channel.messagesSent.flatMap((m) => m.embeds ?? []).map((e) => e.data.description).join('');
   assert.ok(all.includes('A'.repeat(900)));
 });
+
+test('Formular öffnet sich auch bei Minimum > Maximum und doppelten Optionen', () => {
+  const q = (o) => ({ id: 1, label: 'F', required: 1, options: [], ...o });
+  const text = service.buildQuestionsModal('x', 'T', [q({ style: 'short', min_length: 50, max_length: 10 })]).toJSON();
+  const input = text.components[0].components[0];
+  assert.ok(input.min_length <= input.max_length);
+  const rich = service.buildQuestionsModal('x', 'T', [q({ style: 'select', options: ['A', 'A', 'B'] })]).toJSON();
+  assert.deepEqual(rich.components[0].component.options.map((o) => o.value), ['A', 'B']);
+});

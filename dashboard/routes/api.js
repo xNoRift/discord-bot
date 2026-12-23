@@ -803,7 +803,9 @@ router.post(
     if (b.allowSameUser !== undefined) patch.allow_same_user = b.allowSameUser ? 1 : 0;
     if (b.resetOnFail !== undefined) patch.reset_on_fail = b.resetOnFail ? 1 : 0;
     if (b.reactEmoji !== undefined) {
-      const e = String(b.reactEmoji || '').trim().slice(0, 8);
+      // Nicht abschneiden: Server-Emojis (<:name:id>) und zusammengesetzte Emojis sind länger als 8 Zeichen
+      const e = buttonEmojiInput(b.reactEmoji);
+      if (e === undefined) return res.status(400).json({ error: BAD_EMOJI });
       patch.react_emoji = e || '✅';
     }
     if (patch.enabled && (patch.channel_id === null || (patch.channel_id === undefined && !countingGame.get(req.guild.id).channel_id))) {
@@ -963,7 +965,7 @@ router.post(
       if (!s) return res.status(400).json({ error: 'Es läuft gerade nichts.' });
       const action = String(req.body.action || '');
       if (action === 'skip') s.skip();
-      else if (action === 'stop') s.destroy('⏹️ Über das Dashboard gestoppt.');
+      else if (action === 'stop') s.destroy(i18n.L('⏹️ Über das Dashboard gestoppt.', '⏹️ Stopped via the dashboard.'));
       else if (action === 'pause') s.pause();
       else if (action === 'resume') s.resume();
       else if (action === 'shuffle') s.shuffle();
@@ -1121,7 +1123,8 @@ router.patch(
   asyncHandler(async (req, res) => {
     const patch = {};
     for (const key of settingsModel.EDITABLE_FIELDS) {
-      if (Object.prototype.hasOwnProperty.call(req.body, key)) patch[key] = req.body[key];
+      const v = req.body[key];
+      if (v !== undefined && (v === null || typeof v !== 'object')) patch[key] = v;
     }
     // Numerische Felder saeubern
     if ('ticket_max_per_user' in patch) patch.ticket_max_per_user = Math.max(0, num(patch.ticket_max_per_user, 0));
@@ -1250,10 +1253,12 @@ router.patch(
     if (!ownedPanel(req)) return res.status(404).json({ error: 'Panel nicht gefunden.' });
     const b = req.body;
     const patch = {};
-    for (const k of ['name', 'title', 'description', 'color', 'image_url', 'thumbnail_url']) {
-      if (b[k] !== undefined) patch[k] = b[k];
+    // Längen wie bei Discord – zu lange Texte würden erst beim Senden des Panels scheitern
+    for (const [k, max] of Object.entries({ name: 80, title: 256, description: 4000, color: 20, image_url: 1000, thumbnail_url: 1000 })) {
+      if (b[k] !== undefined) patch[k] = String(b[k] ?? '').slice(0, max) || null;
     }
-    if (b.buttonLabel !== undefined) patch.button_label = b.buttonLabel || null;
+    if (!patch.name) delete patch.name; // Name darf nicht leer sein
+    if (b.buttonLabel !== undefined) patch.button_label = String(b.buttonLabel ?? '').slice(0, 80) || null;
     if (b.layout !== undefined) {
       const layout = ['buttons', 'select', 'both'].includes(b.layout) ? b.layout : 'buttons';
       patch.panel_layout = layout;
@@ -1345,6 +1350,10 @@ router.patch(
     for (const [k, col] of Object.entries(map)) {
       if (req.body[k] !== undefined) patch[col] = req.body[k] === '' ? null : req.body[k];
     }
+    for (const [col, max] of Object.entries({ label: 80, description: 100, prefix: 50, welcome_message: 4000, name_format: 100 })) {
+      if (patch[col] != null) patch[col] = String(patch[col]).slice(0, max);
+    }
+    if ('position' in patch) patch.position = num(patch.position, 0);
     if (patch.label === null || (typeof patch.label === 'string' && !patch.label.trim())) {
       delete patch.label; // Name darf nicht leer sein
     }
@@ -1380,7 +1389,7 @@ function parseOptions(input) {
   return list
     .map((o) => (typeof o === 'string' ? o : o?.label))
     .map((o) => String(o || '').trim().slice(0, 100))
-    .filter(Boolean)
+    .filter((o, i, all) => o && all.indexOf(o) === i) // doppelte Optionen lehnt Discord ab (Formular ginge nicht auf)
     .slice(0, 25)
     .map((label) => ({ label, value: label }));
 }
@@ -2496,6 +2505,9 @@ function questionPatch(body, current) {
     patch.option_embeds = optionEmbeds.sanitize(body.optionEmbeds !== undefined ? body.optionEmbeds : current?.optionEmbeds, labels);
   }
   const style = patch.style ?? current?.style;
+  const lo = patch.min_length ?? current?.min_length ?? 0;
+  const hi = patch.max_length ?? current?.max_length ?? 0;
+  if (style !== 'choice' && hi > 0 && lo > hi) return { error: 'Das Minimum darf nicht größer als das Maximum sein.' };
   if (style === 'choice') {
     const opts = body.options !== undefined ? body.options : current?.options;
     const n = (Array.isArray(opts) ? opts : String(opts ?? '').split('\n')).map((o) => String(o).trim()).filter(Boolean).length;

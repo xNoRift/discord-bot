@@ -314,9 +314,16 @@ const isTextQuestion = (q) => ['short', 'paragraph'].includes(questionStyle(q));
 function questionOptions(q) {
   return (Array.isArray(q.options) ? q.options : [])
     .map((o) => (typeof o === 'string' ? { label: o, value: o } : { label: o.label, value: o.value ?? o.label }))
-    .filter((o) => o.label)
+    .filter((o, i, all) => o.label && all.findIndex((x) => x.value === o.value) === i)
     .slice(0, 25)
     .map((o) => ({ label: String(o.label).slice(0, 100), value: String(o.value).slice(0, 100) }));
+}
+
+/** Mindest-/Höchstlänge setzen. Minimum > Maximum lehnt Discord ab – dann ließe sich das Ticket gar nicht öffnen. */
+function applyLengths(input, q) {
+  const max = q.max_length ? Math.min(Math.max(q.max_length, 1), 4000) : 4000;
+  if (q.min_length) input.setMinLength(Math.min(q.min_length, max));
+  if (q.max_length) input.setMaxLength(max);
 }
 
 /** Baut ein Modal mit gemischten Feldtypen (Label-Komponenten). */
@@ -369,8 +376,7 @@ function buildRichModal(customId, title, questions) {
       default: {
         const input = new TextInputBuilder().setCustomId(id).setStyle(questionStyle(q) === 'paragraph' ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(required);
         if (placeholder) input.setPlaceholder(placeholder);
-        if (q.min_length) input.setMinLength(Math.min(q.min_length, 1000));
-        if (q.max_length) input.setMaxLength(Math.min(Math.max(q.max_length, 1), 4000));
+        applyLengths(input, q);
         label.setTextInputComponent(input);
       }
     }
@@ -424,8 +430,7 @@ function buildQuestionsModal(customId, title, questions) {
       .setStyle(q.style === 'paragraph' ? TextInputStyle.Paragraph : TextInputStyle.Short)
       .setRequired(Boolean(q.required));
     if (q.placeholder) input.setPlaceholder(q.placeholder.slice(0, 100));
-    if (q.min_length) input.setMinLength(Math.min(q.min_length, 1000));
-    if (q.max_length) input.setMaxLength(Math.min(Math.max(q.max_length, 1), 4000));
+    applyLengths(input, q);
     modal.addComponents(new ActionRowBuilder().addComponents(input));
   });
 

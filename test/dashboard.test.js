@@ -149,3 +149,26 @@ test('Discord-Störung: die gespeicherte Serverliste gilt höchstens eine Stunde
   assert.equal(await access.userCanManageGuild(admin.id, guild.id), false);
   assert.equal(await access.userCanManageGuild(newId(), guild.id), false);
 });
+
+test('Eingaben: Emoji nicht abschneiden, Grenzen prüfen, keine Objekte in Einstellungen', async () => {
+  const { guild, admin } = setup();
+  const b = browser();
+  await b.login(admin);
+  const api = async (path, method, body) => {
+    const r = await b.req(`/api/guilds/${guild.id}${path}`, { method, body });
+    return { status: r.status, data: await r.json() };
+  };
+  const emoji = '<:super:123456789012345678>';
+  assert.equal((await api('/games/counting', 'POST', { reactEmoji: emoji })).data.reactEmoji, emoji);
+  assert.equal((await api('/games/counting', 'POST', { reactEmoji: 'abc' })).status, 400);
+  assert.equal((await api('/settings', 'PATCH', { ticket_panel_title: { a: 1 } })).status, 200);
+
+  const type = (await api('/application-types', 'POST', { name: 'Mod' })).data;
+  const q = await api(`/application-types/${type.id}/questions`, 'POST', { label: 'Alter', style: 'number', minLength: 20, maxLength: 10 });
+  assert.equal(q.status, 400);
+
+  const panel = (await api('/ticket-panels', 'POST', { name: 'P' })).data;
+  const patched = await api(`/ticket-panels/${panel.id}`, 'PATCH', { name: '', title: 'x'.repeat(500) });
+  assert.equal(patched.data.name, 'P');
+  assert.equal(patched.data.title.length, 256);
+});
