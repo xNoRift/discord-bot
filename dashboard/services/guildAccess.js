@@ -30,6 +30,13 @@ function canManage(guild) {
   return (perms & ADMINISTRATOR) === ADMINISTRATOR || (perms & MANAGE_GUILD) === MANAGE_GUILD;
 }
 
+/**
+ * Ist Discord gerade nicht erreichbar, gilt die letzte Liste noch eine Stunde – aber nicht ewig: Sonst behielte jemand
+ * seine alten Rechte, sobald er der App in Discord den Zugriff entzieht (dann schlägt jede Abfrage fehl).
+ */
+const MAX_STALE = 60 * 60 * 1000;
+const usable = (cached) => (cached && Date.now() - cached.cachedAt < MAX_STALE ? cached.guilds : []);
+
 async function getUserGuilds(userId, { force = false } = {}) {
   const cached = dashboardUsers.getGuildCache(userId);
   if (!force && cached && Date.now() - cached.cachedAt < CACHE_TTL) {
@@ -37,7 +44,7 @@ async function getUserGuilds(userId, { force = false } = {}) {
   }
 
   const token = await oauth.getValidAccessToken(userId);
-  if (!token) return cached?.guilds ?? [];
+  if (!token) return usable(cached);
 
   try {
     const guilds = await oauth.fetchUserGuilds(token);
@@ -46,10 +53,10 @@ async function getUserGuilds(userId, { force = false } = {}) {
   } catch (err) {
     if (err.message === 'rate_limited') {
       logger.warn('[guildAccess] Discord rate limit, nutze Cache.');
-      return cached?.guilds ?? [];
+      return usable(cached);
     }
     logger.warn(`[guildAccess] Guilds laden fehlgeschlagen: ${err.message}`);
-    return cached?.guilds ?? [];
+    return usable(cached);
   }
 }
 
@@ -104,7 +111,33 @@ async function getManageableGuilds(userId, opts = {}) {
   return { managed, invitable };
 }
 
+const checks = new Map(); // "user:guild" -> { at, ok }
+const CHECK_TTL = 60 * 1000;
+setInterval(() => {
+  for (const [k, c] of checks) if (Date.now() - c.at > CHECK_TTL) checks.delete(k);
+}, CHECK_TTL).unref();
+
+/** Darf der Nutzer diesen Server verwalten? Fragt den Bot selbst – so wirkt ein Rechte-Entzug nach höchstens 1 Minute. */
 async function userCanManageGuild(userId, guildId) {
+  if (config.ownerIds.includes(String(userId))) return client.guilds.cache.has(guildId);
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return false;
+  if (guild.ownerId === userId) return true;
+  const key = `${userId}:${guildId}`;
+  const hit = checks.get(key);
+  if (hit && Date.now() - hit.at < CHECK_TTL) return hit.ok;
+  try {
+    const member = await guild.members.fetch({ user: userId, force: true });
+    const ok = member.permissions.has(MANAGE_GUILD); // Administrator zählt automatisch mit
+    checks.set(key, { at: Date.now(), ok });
+    return ok;
+  } catch (err) {
+    if (err.code === 10007 || err.code === 10013) {
+      checks.set(key, { at: Date.now(), ok: false });
+      return false;
+    }
+    logger.warn(`[guildAccess] Mitglied nicht ladbar (${err.message}) – nutze die Serverliste.`);
+  }
   const { managed } = await getManageableGuilds(userId);
   return managed.some((g) => g.id === guildId);
 }

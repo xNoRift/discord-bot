@@ -74,7 +74,17 @@ async function apiGet(pathname, accessToken) {
 /**
  * Gibt einen gueltigen Access-Token fuer den Nutzer zurueck und erneuert ihn bei Bedarf.
  */
-async function getValidAccessToken(userId) {
+const refreshing = new Map(); // userId -> Promise
+
+function getValidAccessToken(userId) {
+  // Eine Seite stellt mehrere Anfragen gleichzeitig – der Refresh-Token darf aber nur einmal eingelöst werden
+  if (!refreshing.has(userId)) {
+    refreshing.set(userId, loadAccessToken(userId).finally(() => refreshing.delete(userId)));
+  }
+  return refreshing.get(userId);
+}
+
+async function loadAccessToken(userId) {
   const row = dashboardUsers.get(userId);
   if (!row) return null;
   if (row.token_expires_at && row.token_expires_at - Date.now() > 60_000) {

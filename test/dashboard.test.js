@@ -1,0 +1,151 @@
+'use strict';
+const { makeGuild, makeMember, makeChannel, makeRole, newId, client, apiError } = require('./helpers');
+const { PermissionsBitField, Collection } = require('discord.js');
+const config = require('../config/config');
+Object.assign(config.discord, { clientId: '1', clientSecret: 's' });
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createApp } = require('../dashboard/server');
+const db = require('../src/database/db');
+const apiRouter = require('../dashboard/routes/api');
+
+const F = PermissionsBitField.Flags;
+const realFetch = globalThis.fetch;
+let base;
+let server;
+client.isReady = () => true;
+
+/** Discord-OAuth vortäuschen; Anfragen an das Dashboard selbst laufen normal. */
+let oauthUser = null;
+let oauthGuilds = [];
+globalThis.fetch = async (url, opts) => {
+  if (!String(url).startsWith('https://discord.com')) return realFetch(url, opts);
+  if (String(url).endsWith('/token')) return Response.json({ access_token: 'a', refresh_token: 'r', expires_in: 9999 });
+  if (String(url).endsWith('/guilds')) return oauthGuilds ? Response.json(oauthGuilds) : new Response('', { status: 401 });
+  return Response.json(oauthUser);
+};
+
+test.before(async () => {
+  server = createApp().listen(0);
+  await new Promise((r) => { server.once('listening', r); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+test.after(() => { server.closeAllConnections(); server.close(); });
+
+/** Kleiner Browser: merkt sich Cookies und das CSRF-Token. */
+function browser() {
+  let cookie = '';
+  const b = {
+    csrf: '',
+    async req(path, { method = 'GET', body } = {}) {
+      const res = await realFetch(base + path, {
+        method, redirect: 'manual',
+        headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}), ...(b.csrf ? { 'x-csrf-token': b.csrf } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const set = res.headers.get('set-cookie');
+      if (set) cookie = set.split(';')[0];
+      return res;
+    },
+    async login(user) {
+      oauthUser = { id: user.id, username: user.user?.username ?? 'x' };
+      const r = await b.req('/auth/discord');
+      const state = new URL(r.headers.get('location')).searchParams.get('state');
+      const done = await b.req(`/auth/discord/callback?code=c&state=${state}`);
+      const html = await (await b.req('/servers')).text();
+      b.csrf = html.match(/csrf[^>]*content="([a-f0-9]+)"/i)?.[1] ?? '';
+      return done;
+    },
+  };
+  return b;
+}
+
+function setup() {
+  const guild = makeGuild();
+  makeChannel(guild);
+  makeRole(guild);
+  guild.icon = null;
+  guild.emojis = { cache: new Collection() };
+  guild.voiceStates = { cache: new Map() };
+  const admin = makeMember(guild, { perms: [F.ManageGuild] });
+  oauthGuilds = [{ id: guild.id, name: guild.name, permissions: String(F.ManageGuild) }];
+  return { guild, admin };
+}
+
+test('Login führt zur ursprünglich gewünschten Seite zurück', async () => {
+  const { guild, admin } = setup();
+  const b = browser();
+  const r = await b.req(`/dashboard/${guild.id}/tickets`);
+  assert.equal(r.headers.get('location'), '/login');
+  assert.equal((await b.login(admin)).headers.get('location'), `/dashboard/${guild.id}/tickets`);
+  assert.equal((await browser().login(admin)).headers.get('location'), '/servers');
+});
+
+test('statische Dateien und /health legen keine Sessions an', async () => {
+  const count = () => db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n;
+  const before = count();
+  assert.equal((await realFetch(`${base}/health`)).status, 200);
+  const css = require('node:fs').readdirSync('dashboard/public/css')[0];
+  assert.equal((await realFetch(`${base}/static/css/${css}`)).status, 200);
+  assert.equal(count(), before);
+});
+
+test('alle Seiten und lesenden API-Routen antworten ohne Serverfehler', async () => {
+  const { guild, admin } = setup();
+  config.ownerIds.push(admin.id);
+  const b = browser();
+  await b.login(admin);
+  const pages = ['', '/messages', '/welcome', '/rules', '/music', '/tempvoice', '/games', '/tickets', '/giveaways', '/applications', '/moderation', '/statistics', '/commands', '/settings', '/logs', '/suggestions', '/social', '/protection', '/levels', '/clubs', '/impressum', '/datenschutz', '/support', '/voicesupport', '/members', '/structure', '/tickets/1/transcript'];
+  for (const p of pages) {
+    const r = await b.req(`/dashboard/${guild.id}${p}`);
+    assert.equal(r.status, 200, p);
+  }
+  const bad = [];
+  for (const layer of apiRouter.stack) {
+    if (!layer.route?.methods.get) continue;
+    const path = layer.route.path.replace(':guildId', guild.id).replace(':userId', admin.id).replace(':roleId', guild.id).replace(':module', 'levels').replace(':group', 'tickets').replace(/:\w+/g, '1');
+    const r = await b.req(`/api${path}`);
+    if (r.status >= 500) bad.push(`${path} -> ${r.status} ${await r.text()}`);
+  }
+  config.ownerIds.pop();
+  assert.deepEqual(bad, []);
+});
+
+test('Änderungen brauchen ein CSRF-Token', async () => {
+  const { guild, admin } = setup();
+  const b = browser();
+  await b.login(admin);
+  assert.ok(b.csrf);
+  const token = b.csrf;
+  b.csrf = '';
+  assert.equal((await b.req(`/api/guilds/${guild.id}/settings`, { method: 'PATCH', body: {} })).status, 403);
+  b.csrf = token;
+  assert.equal((await b.req(`/api/guilds/${guild.id}/settings`, { method: 'PATCH', body: {} })).status, 200);
+});
+
+test('kein Zugriff auf fremde Server; entzogene Rechte wirken trotz alter Discord-Liste', async (t) => {
+  const { guild, admin } = setup();
+  const other = makeGuild();
+  const b = browser();
+  await b.login(admin);
+  assert.equal((await b.req(`/api/guilds/${guild.id}/overview`)).status, 200);
+  assert.equal((await b.req(`/api/guilds/${other.id}/overview`)).status, 403);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 61_000 });
+  admin.permissions = new PermissionsBitField([]);
+  oauthGuilds = null; // App in Discord widerrufen
+  assert.equal((await b.req(`/api/guilds/${guild.id}/overview`)).status, 403);
+});
+
+test('Discord-Störung: die gespeicherte Serverliste gilt höchstens eine Stunde', async (t) => {
+  const { guild, admin } = setup();
+  const access = require('../dashboard/services/guildAccess');
+  await browser().login(admin);
+  guild.members.fetch = async () => { throw apiError(0, 'weg'); };
+  oauthGuilds = null;
+  assert.equal(await access.userCanManageGuild(admin.id, guild.id), true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 30 * 60_000 });
+  assert.equal(await access.userCanManageGuild(admin.id, guild.id), true);
+  t.mock.timers.tick(31 * 60_000);
+  assert.equal(await access.userCanManageGuild(admin.id, guild.id), false);
+  assert.equal(await access.userCanManageGuild(newId(), guild.id), false);
+});

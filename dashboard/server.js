@@ -87,6 +87,20 @@ function createApp() {
     }),
   );
 
+  // Ebenfalls VOR der Session: sonst legt jeder Bild-/CSS-Abruf und jede Überwachungs-Abfrage eine neue Session in der DB an
+  app.use(
+    '/static',
+    express.static(path.join(__dirname, 'public'), {
+      etag: !config.isProduction ? false : true,
+      lastModified: !config.isProduction ? false : true,
+      maxAge: config.isProduction ? '7d' : 0,
+      setHeaders(res) {
+        if (!config.isProduction) res.setHeader('Cache-Control', 'no-store');
+      },
+    }),
+  );
+  app.get('/health', (req, res) => res.json({ ok: true, botReady: client.isReady() }));
+
   app.use(
     session({
       name: 'dbv1.sid',
@@ -109,18 +123,6 @@ function createApp() {
 
   app.use(csrfToken);
 
-  app.use(
-    '/static',
-    express.static(path.join(__dirname, 'public'), {
-      etag: !config.isProduction ? false : true,
-      lastModified: !config.isProduction ? false : true,
-      maxAge: config.isProduction ? '7d' : 0,
-      setHeaders(res) {
-        if (!config.isProduction) res.setHeader('Cache-Control', 'no-store');
-      },
-    }),
-  );
-
   // View-Locals
   app.use((req, res, next) => {
     res.locals.currentUser = req.session?.user ?? null;
@@ -134,7 +136,8 @@ function createApp() {
     const start = Date.now();
     res.on('finish', () => {
       const code = res.statusCode;
-      const line = `[http] ${req.method} ${req.originalUrl} -> ${code} (${Date.now() - start}ms)`;
+      // Ohne Query: beim Login stehen dort einmalige Anmelde-Codes
+      const line = `[http] ${req.method} ${req.originalUrl.split('?')[0]} -> ${code} (${Date.now() - start}ms)`;
       if (code >= 500) logger.error(line);
       else if (code >= 400) logger.warn(line);
       else logger.info(line);
@@ -147,7 +150,6 @@ function createApp() {
   app.use('/twitch', twitchRoutes);
   app.use('/', pageRoutes);
 
-  app.get('/health', (req, res) => res.json({ ok: true, botReady: client.isReady() }));
 
   // 404
   app.use((req, res) => {

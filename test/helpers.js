@@ -20,7 +20,7 @@ if (!process.env.TEST_LOG) for (const k of Object.keys(logger)) logger[k] = () =
 
 const { Collection, PermissionsBitField } = require('discord.js');
 const client = require('../src/core/client');
-client.user = { id: '999', tag: 'Bot#0', username: 'Bot' };
+client.user = { id: '999', tag: 'Bot#0', username: 'Bot', displayAvatarURL: () => 'https://cdn.example/a.png' };
 
 let seq = 100000000000000000n;
 const newId = () => String(++seq);
@@ -38,7 +38,7 @@ function makeMember(guild, { id = newId(), username = `nutzer${id.slice(-4)}`, d
   const calls = [];
   const cache = new Collection(roles.map((r) => [r.id, r]));
   const member = {
-    id, guild, displayName: displayName ?? username, nickname: null, pending: false,
+    id, guild, displayName: displayName ?? username, nickname: null, pending: false, displayAvatarURL: () => 'https://cdn.example/a.png',
     user: { id, username, tag: username, bot, createdTimestamp: 0, displayAvatarURL: () => 'https://cdn.example/a.png' },
     permissions: new PermissionsBitField(perms),
     voice: {},
@@ -68,6 +68,7 @@ function makeChannel(guild, { id = newId(), name = 'kanal', type = 0, parentId =
         id: newId(), channel, author: client.user, payload, edits: [], createdTimestamp: Date.now(), components: payload.components ?? [],
         edit: async (p) => { msg.edits.push(p); msg.payload = { ...msg.payload, ...p }; return msg; },
         delete: async () => { messages.delete(msg.id); },
+        pin: async () => {},
       };
       messages.set(msg.id, msg);
       channel.messagesSent.push(payload);
@@ -102,7 +103,8 @@ function makeGuild({ id = newId(), name = 'Testserver', ownerId = newId() } = {}
     roles: { cache: new Collection(), fetch: async () => null },
     members: {
       cache: new Collection(),
-      fetch: async (uid) => {
+      fetch: async (q) => {
+        const uid = q?.user ?? q;
         if (uid === undefined) return guild.members.cache;
         if (!guild.members.cache.has(uid)) throw apiError(10007);
         return guild.members.cache.get(uid);

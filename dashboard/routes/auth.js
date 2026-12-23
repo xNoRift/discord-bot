@@ -12,6 +12,9 @@ const logger = require('../../src/utils/logger');
 
 const router = express.Router();
 
+/** Nur Seiten dieses Dashboards – „//fremde-seite.de“ würde der Browser als fremde Adresse öffnen. */
+const safeReturnTo = (p) => (typeof p === 'string' && /^\/(?![/\\])/.test(p) ? p : '/servers');
+
 /** Startet den OAuth2-Flow. */
 router.get('/discord', authLimiter, (req, res) => {
   const state = crypto.randomBytes(16).toString('hex');
@@ -74,6 +77,8 @@ router.get('/discord/callback', authLimiter, async (req, res, next) => {
     loginAudit.record({ userId: me.id, username: me.username, ip, userAgent: ua, ok: true });
     logger.info(`[auth] Login: ${me.username} (${me.id}) von ${ip}`);
 
+    // Vor regenerate() merken – das leert die Session
+    const returnTo = safeReturnTo(req.session.returnTo);
     req.session.regenerate((regenErr) => {
       if (regenErr) return next(regenErr);
       req.session.user = {
@@ -83,8 +88,6 @@ router.get('/discord/callback', authLimiter, async (req, res, next) => {
         avatar: me.avatar,
         isOwner: config.isOwner(me.id),
       };
-      const returnTo = req.session.returnTo || '/servers';
-      delete req.session.returnTo;
       res.redirect(returnTo);
     });
   } catch (err) {
