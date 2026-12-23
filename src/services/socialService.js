@@ -9,6 +9,7 @@ const config = require('../../config/config');
 const social = require('../database/models/social');
 const logger = require('../utils/logger');
 const { L } = require('../utils/i18n');
+const { safeText } = require('../utils/safeFetch');
 
 /**
  * Social-Media-Benachrichtigungen: Twitch live, neue YouTube-Videos,
@@ -28,7 +29,29 @@ const INTERVALS = {
 const lastRun = { twitch: 0, youtube: 0, tiktok: 0, rss: 0 };
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-const MAX_FAILS = 8; // danach Abo automatisch pausieren
+const MAX_FAILS = 20; // danach Abo automatisch pausieren (durch die wachsenden Abstände erst nach mehreren Tagen)
+const MAX_BACKOFF_MS = 6 * 3600_000;
+
+/** Nach Fehlern immer seltener prüfen (doppelter Abstand je Fehler, höchstens 6 Std.). */
+function isDue(sub, now) {
+  const fails = sub.fail_count || 0;
+  if (!fails) return true;
+  const wait = Math.min(INTERVALS[sub.platform] * 2 ** Math.min(fails, 10), MAX_BACKOFF_MS);
+  return now - (sub.last_checked_at || 0) >= wait - 30_000;
+}
+
+function noteFailure(sub, name, err) {
+  const fails = (sub.fail_count || 0) + 1;
+  social.setState(sub.id, { lastCheckedAt: Date.now(), failCount: fails });
+  if (fails === 1 || fails % 4 === 0) logger.warn(`[social] ${name} #${sub.id} (${sub.account}):`, err.message);
+  if (fails >= MAX_FAILS) {
+    social.update(sub.id, { enabled: 0 });
+    logger.warn(`[social] ${name}-Abo #${sub.id} nach ${fails} Fehlern pausiert.`);
+  }
+}
+
+/** Älter als der zuletzt gesehene Beitrag? Dann wurde nur der neueste gelöscht – nicht erneut melden. */
+const isOlder = (latest, sub) => Boolean(latest.publishedAt && sub.last_item_at && latest.publishedAt < sub.last_item_at);
 
 /* ------------------------------------------------------------------ *
  *  HTTP-Helfer
@@ -54,8 +77,7 @@ async function httpJson(url, opts = {}) {
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
   if (!res.ok) {
-    const msg = json?.message || `HTTP ${res.status}`;
-    throw new Error(msg);
+    throw Object.assign(new Error(json?.message || `HTTP ${res.status}`), { status: res.status });
   }
   return json;
 }
@@ -83,6 +105,16 @@ async function twitchAppToken() {
 }
 
 async function twitchApi(path, searchParams) {
+  try {
+    return await twitchRequest(path, searchParams);
+  } catch (err) {
+    if (err.status !== 401) throw err;
+    twitchToken = { value: null, expiresAt: 0 }; // Token wurde widerrufen -> einmal mit neuem versuchen
+    return twitchRequest(path, searchParams);
+  }
+}
+
+async function twitchRequest(path, searchParams) {
   const token = await twitchAppToken();
   const qs = new URLSearchParams(searchParams).toString();
   return httpJson(`https://api.twitch.tv/helix/${path}${qs ? '?' + qs : ''}`, {
@@ -93,7 +125,10 @@ async function twitchApi(path, searchParams) {
 /** Prüft, ob es den Twitch-Kanal gibt, und liefert den Anzeigenamen. */
 async function twitchResolve(login) {
   if (!twitchConfigured()) return { account: login, label: login };
-  const u = await twitchUser(login);
+  const json = await twitchApi('users', { login }).catch(() => {
+    throw new Error('Twitch ist gerade nicht erreichbar. Bitte später erneut versuchen.');
+  });
+  const u = json?.data?.[0];
   if (!u) throw new Error(`Twitch-Kanal „${login}" wurde nicht gefunden.`);
   return { account: u.login, label: u.display_name || u.login };
 }
@@ -112,23 +147,28 @@ async function pollTwitch() {
   // eindeutige Logins, in 100er-Blöcken abfragen
   const logins = [...new Set(subs.map((s) => s.account))];
   const liveByLogin = new Map();
+  const failed = new Set(); // Abfrage fehlgeschlagen -> Status unbekannt, nicht als offline werten
   for (let i = 0; i < logins.length; i += 100) {
     const batch = logins.slice(i, i + 100);
     const json = await twitchApi('streams', batch.map((l) => ['user_login', l])).catch((err) => {
       logger.warn('[social] Twitch streams:', err.message);
       return null;
     });
-    if (!json) continue;
+    if (!json) {
+      batch.forEach((l) => failed.add(l));
+      continue;
+    }
     for (const stream of json.data || []) liveByLogin.set(stream.user_login.toLowerCase(), stream);
   }
 
   for (const sub of subs) {
+    if (failed.has(sub.account)) continue;
     const stream = liveByLogin.get(sub.account.toLowerCase());
     const now = Date.now();
     try {
       if (stream) {
         const newStream = String(stream.id) !== String(sub.last_item_id || '');
-        if (!sub.is_live || newStream) {
+        if (newStream) {
           const user = await twitchUser(sub.account);
           await announce(sub, {
             kind: 'twitch',
@@ -145,7 +185,8 @@ async function pollTwitch() {
           });
           social.setState(sub.id, { isLive: true, lastItemId: stream.id, lastAnnouncedAt: now, lastCheckedAt: now, failCount: 0 });
         } else {
-          social.setState(sub.id, { lastCheckedAt: now, failCount: 0 });
+          // Gleicher Stream nach kurzem Aussetzer der API: nicht noch einmal melden
+          social.setState(sub.id, { isLive: true, lastCheckedAt: now, failCount: 0 });
         }
       } else if (sub.is_live) {
         social.setState(sub.id, { isLive: false, lastCheckedAt: now, failCount: 0 });
@@ -205,12 +246,12 @@ async function youtubeChannelTitle(channelId) {
 
 function decodeEntities(s) {
   return String(s)
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
+    // in EINEM Durchgang, damit aus „&amp;lt;“ richtig „&lt;“ wird und nicht „<“
+    .replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(amp|lt|gt|quot|apos|nbsp));/gi, (m, hex, dec, name) => {
+      if (name) return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[name.toLowerCase()];
+      const code = hex ? Number.parseInt(hex, 16) : Number(dec);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    });
 }
 
 function parseLatestYouTube(xml) {
@@ -224,7 +265,7 @@ function parseLatestYouTube(xml) {
   if (!id) return null;
   return {
     id,
-    title: title ? decodeEntities(title) : 'Neues Video',
+    title: title ? decodeEntities(title) : () => L('Neues Video', 'New video'),
     url: `https://www.youtube.com/watch?v=${id}`,
     author: author ? decodeEntities(author) : null,
     publishedAt: published ? Date.parse(published) : null,
@@ -236,6 +277,7 @@ async function pollYouTube() {
   const subs = social.listActiveByPlatform('youtube');
   for (const sub of subs) {
     const now = Date.now();
+    if (!isDue(sub, now)) continue;
     try {
       const xml = await httpText(`https://www.youtube.com/feeds/videos.xml?channel_id=${sub.account}`);
       const latest = parseLatestYouTube(xml);
@@ -248,7 +290,7 @@ async function pollYouTube() {
 
       const firstRun = !sub.last_item_id;
       const fresh = latest.publishedAt ? now - latest.publishedAt < 48 * 3600_000 : true;
-      if (!firstRun && fresh) {
+      if (!firstRun && fresh && !isOlder(latest, sub)) {
         await announce(sub, {
           kind: 'youtube',
           title: latest.title,
@@ -257,19 +299,13 @@ async function pollYouTube() {
           extra: null,
           image: latest.thumbnail,
         });
-        social.setState(sub.id, { lastItemId: latest.id, lastAnnouncedAt: now, lastCheckedAt: now, failCount: 0 });
+        social.setState(sub.id, { lastItemId: latest.id, lastItemAt: latest.publishedAt, lastAnnouncedAt: now, lastCheckedAt: now, failCount: 0 });
       } else {
         // Erstlauf oder altes Video -> nur merken, nicht posten
-        social.setState(sub.id, { lastItemId: latest.id, lastCheckedAt: now, failCount: 0 });
+        social.setState(sub.id, { lastItemId: latest.id, lastItemAt: latest.publishedAt, lastCheckedAt: now, failCount: 0 });
       }
     } catch (err) {
-      const fails = (sub.fail_count || 0) + 1;
-      social.setState(sub.id, { lastCheckedAt: now, failCount: fails });
-      if (fails === 1 || fails % 4 === 0) logger.warn(`[social] YouTube #${sub.id} (${sub.account}):`, err.message);
-      if (fails >= MAX_FAILS) {
-        social.update(sub.id, { enabled: 0 });
-        logger.warn(`[social] YouTube-Abo #${sub.id} nach ${fails} Fehlern pausiert.`);
-      }
+      noteFailure(sub, 'YouTube', err);
     }
   }
 }
@@ -282,6 +318,17 @@ function pickTag(block, tag) {
   const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i'));
   if (!m) return null;
   return decodeEntities(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim());
+}
+
+/** Link aus einem Feed: Entities auflösen, relative Pfade ergänzen, nur http(s) (Discord lehnt anderes ab). */
+function cleanLink(href, base) {
+  if (!href) return null;
+  try {
+    const u = new URL(decodeEntities(href).trim(), base);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Neuestes Element eines RSS-2.0- oder Atom-Feeds. */
@@ -300,21 +347,22 @@ function parseLatestFeedItem(xml, feedUrl) {
   } else {
     link = pickTag(block, 'link') || block.match(/<link[^>]*>([^<]+)</i)?.[1];
   }
-  const title = pickTag(block, 'title') || 'Neuer Beitrag';
+  const title = pickTag(block, 'title');
   const guid = pickTag(block, 'guid') || pickTag(block, 'id') || link;
   const dateStr = pickTag(block, 'pubDate') || pickTag(block, 'published') || pickTag(block, 'updated');
   const img =
     block.match(/<media:(?:content|thumbnail)[^>]*url="([^"]+)"/i)?.[1] ||
     block.match(/<enclosure[^>]*url="([^"]+)"[^>]*type="image/i)?.[1] ||
+    block.match(/<enclosure[^>]*type="image[^>]*url="([^"]+)"/i)?.[1] ||
     block.match(/<img[^>]*src="([^"]+)"/i)?.[1] ||
     null;
 
   return {
-    id: (guid || link || title).slice(0, 300),
-    title,
-    url: link || feedUrl,
-    publishedAt: dateStr ? Date.parse(dateStr) : null,
-    image: img,
+    id: (guid || link || title || dateStr || 'x').slice(0, 300),
+    title: title || (() => L('Neuer Beitrag', 'New post')),
+    url: cleanLink(link, feedUrl) || feedUrl,
+    publishedAt: Date.parse(dateStr) || null,
+    image: cleanLink(img, feedUrl),
   };
 }
 
@@ -364,7 +412,7 @@ async function tiktokLatest(handle) {
   const item = items.reduce((a, b) => (Number(b.createTime) > Number(a.createTime) ? b : a));
   return {
     id: String(item.id),
-    title: (item.desc || 'Neues TikTok').slice(0, 200),
+    title: item.desc ? item.desc.slice(0, 200) : () => L('Neues TikTok', 'New TikTok'),
     url: `https://www.tiktok.com/@${handle}/video/${item.id}`,
     publishedAt: item.createTime ? Number(item.createTime) * 1000 : null,
     image: item.video?.cover || null,
@@ -377,6 +425,7 @@ async function pollFeedPlatform(platform) {
   const subs = social.listActiveByPlatform(platform);
   for (const sub of subs) {
     const now = Date.now();
+    if (!isDue(sub, now)) continue;
     try {
       let latest;
       const isUrl = /^https?:\/\//i.test(sub.account);
@@ -387,7 +436,7 @@ async function pollFeedPlatform(platform) {
         });
         if (!latest) { social.setState(sub.id, { lastCheckedAt: now, failCount: 0 }); continue; }
       } else {
-        const xml = await httpText(sub.account, { timeout: 12000 });
+        const xml = await safeText(sub.account, { headers: { 'User-Agent': UA } });
         latest = parseLatestFeedItem(xml, sub.account);
         if (!latest) { social.setState(sub.id, { lastCheckedAt: now, failCount: 0 }); continue; }
       }
@@ -398,7 +447,7 @@ async function pollFeedPlatform(platform) {
       }
       const firstRun = !sub.last_item_id;
       const fresh = latest.publishedAt ? now - latest.publishedAt < 72 * 3600_000 : true;
-      if (!firstRun && fresh) {
+      if (!firstRun && fresh && !isOlder(latest, sub)) {
         await announce(sub, {
           kind: platform,
           title: latest.title,
@@ -407,18 +456,12 @@ async function pollFeedPlatform(platform) {
           extra: null,
           image: latest.image,
         });
-        social.setState(sub.id, { lastItemId: latest.id, lastAnnouncedAt: now, lastCheckedAt: now, failCount: 0 });
+        social.setState(sub.id, { lastItemId: latest.id, lastItemAt: latest.publishedAt, lastAnnouncedAt: now, lastCheckedAt: now, failCount: 0 });
       } else {
-        social.setState(sub.id, { lastItemId: latest.id, lastCheckedAt: now, failCount: 0 });
+        social.setState(sub.id, { lastItemId: latest.id, lastItemAt: latest.publishedAt, lastCheckedAt: now, failCount: 0 });
       }
     } catch (err) {
-      const fails = (sub.fail_count || 0) + 1;
-      social.setState(sub.id, { lastCheckedAt: now, failCount: fails });
-      if (fails === 1 || fails % 4 === 0) logger.warn(`[social] ${platform} #${sub.id} (${sub.account}):`, err.message);
-      if (fails >= MAX_FAILS) {
-        social.update(sub.id, { enabled: 0 });
-        logger.warn(`[social] ${platform}-Abo #${sub.id} nach ${fails} Fehlern pausiert.`);
-      }
+      noteFailure(sub, platform, err);
     }
   }
 }
@@ -453,7 +496,7 @@ async function announceInner(sub, data) {
     (await client.channels.fetch(sub.channel_id).catch(() => null));
   if (!channel || !channel.isTextBased?.()) {
     logger.warn(`[social] Abo #${sub.id}: Kanal ${sub.channel_id} nicht gefunden/kein Textkanal.`);
-    return;
+    return new Error(L('Der eingestellte Kanal wurde nicht gefunden.', 'The configured channel was not found.'));
   }
 
   const meta = PLATFORM_META[sub.platform];
@@ -479,7 +522,7 @@ async function announceInner(sub, data) {
   if (sub.embed) {
     const embed = new EmbedBuilder()
       .setColor(meta.color)
-      .setAuthor({ name: `${data.name} • ${meta.tag}`, iconURL: data.authorIcon || undefined, url: data.authorUrl || data.url })
+      .setAuthor({ name: `${data.name.slice(0, 200)} • ${meta.tag}`, iconURL: data.authorIcon || undefined, url: data.authorUrl || data.url })
       .setTitle((data.title || verb).slice(0, 256))
       .setURL(data.url)
       .setFooter({ text: meta.tag })
@@ -490,7 +533,16 @@ async function announceInner(sub, data) {
     payload.embeds = [embed];
   }
 
-  await channel.send(payload).catch((err) => logger.warn(`[social] senden Abo #${sub.id}:`, err.message));
+  try {
+    await channel.send(payload);
+  } catch (err) {
+    // Discord-Störung (5xx, Netz): Fehler weitergeben, dann wird die Meldung beim nächsten Durchlauf nachgeholt.
+    // Dauerhafte Ablehnung (fehlende Rechte …): nur protokollieren, sonst käme sie nach Tagen noch.
+    if (typeof err.code !== 'number' || err.status >= 500) throw err;
+    logger.warn(`[social] senden Abo #${sub.id}:`, err.message);
+    return err;
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ *
@@ -539,7 +591,7 @@ async function resolveAccount(platform, input) {
 async function validateFeed(url) {
   let xml;
   try {
-    xml = await httpText(url, { timeout: 12000 });
+    xml = await safeText(url, { headers: { 'User-Agent': UA } });
   } catch {
     throw new Error('Der Feed-Link konnte nicht geladen werden.');
   }
@@ -564,7 +616,7 @@ async function sendTest(sub) {
         ? `https://www.youtube.com/channel/${sub.account}`
         : `https://www.tiktok.com/@${sub.account}`;
   const user = sub.platform === 'twitch' ? await twitchUser(sub.account) : null;
-  await announce(sub, {
+  const problem = await announce(sub, {
     kind: sub.platform,
     title: `Test – ${sub.account_label || sub.account}`,
     url,
@@ -576,26 +628,32 @@ async function sendTest(sub) {
     field: sub.platform === 'twitch' ? { name: 'Playing', value: L('Testkategorie', 'Test category') } : null,
     image: null,
   });
+  if (problem) throw new Error(`Test fehlgeschlagen: ${problem.message}`); // sonst zeigt das Dashboard fälschlich „gesendet“
+}
+
+const running = new Set();
+
+/** Jede Plattform läuft für sich: ein langsamer Feed hält die Twitch-Meldungen nicht auf, und nichts läuft doppelt. */
+async function runPlatform(platform, poll) {
+  if (running.has(platform) || Date.now() - lastRun[platform] < INTERVALS[platform] - 5000) return;
+  running.add(platform);
+  lastRun[platform] = Date.now();
+  try {
+    await poll();
+  } catch (err) {
+    logger.error(`[social] ${platform}:`, err.message);
+  } finally {
+    running.delete(platform);
+  }
 }
 
 async function sweep() {
-  const now = Date.now();
-  if (now - lastRun.twitch >= INTERVALS.twitch) {
-    lastRun.twitch = now;
-    await pollTwitch().catch((err) => logger.error('[social] pollTwitch:', err.message));
-  }
-  if (now - lastRun.youtube >= INTERVALS.youtube) {
-    lastRun.youtube = now;
-    await pollYouTube().catch((err) => logger.error('[social] pollYouTube:', err.message));
-  }
-  if (now - lastRun.tiktok >= INTERVALS.tiktok) {
-    lastRun.tiktok = now;
-    await pollFeedPlatform('tiktok').catch((err) => logger.error('[social] pollTikTok:', err.message));
-  }
-  if (now - lastRun.rss >= INTERVALS.rss) {
-    lastRun.rss = now;
-    await pollFeedPlatform('rss').catch((err) => logger.error('[social] pollRss:', err.message));
-  }
+  await Promise.all([
+    runPlatform('twitch', pollTwitch),
+    runPlatform('youtube', pollYouTube),
+    runPlatform('tiktok', () => pollFeedPlatform('tiktok')),
+    runPlatform('rss', () => pollFeedPlatform('rss')),
+  ]);
 }
 
-module.exports = { sweep, resolveAccount, sendTest, twitchConfigured };
+module.exports = { sweep, resolveAccount, sendTest, twitchConfigured, decodeEntities, parseLatestFeedItem, parseLatestYouTube, isDue, pollFeedPlatform, pollYouTube, pollTwitch };

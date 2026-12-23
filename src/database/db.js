@@ -68,6 +68,7 @@ ensureColumn('applications', 'review_note', 'TEXT');
 
 // Bewerber-Chat: ein Ticket, das mit einer Bewerbung verknüpft ist
 ensureColumn('tickets', 'application_id', 'INTEGER');
+ensureColumn('social_subscriptions', 'last_item_at', 'INTEGER'); // Veröffentlichung des zuletzt gesehenen Beitrags
 ensureColumn('application_types', 'chat_category_id', 'TEXT');
 ensureColumn('application_types', 'auto_chat', 'INTEGER DEFAULT 0');
 ensureColumn('guild_settings', 'application_chat_category_id', 'TEXT');

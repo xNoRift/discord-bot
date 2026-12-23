@@ -67,11 +67,12 @@ function update(id, patch) {
 }
 
 /** Nur vom Poller: Status/Fortschritt fortschreiben (keine Nutzerdaten). */
-function setState(id, { isLive, lastItemId, lastAnnouncedAt, lastCheckedAt, failCount }) {
+function setState(id, { isLive, lastItemId, lastItemAt, lastAnnouncedAt, lastCheckedAt, failCount }) {
   const fields = [];
   const params = { id };
   if (isLive !== undefined) { fields.push('is_live = @is_live'); params.is_live = isLive ? 1 : 0; }
   if (lastItemId !== undefined) { fields.push('last_item_id = @last_item_id'); params.last_item_id = lastItemId; }
+  if (lastItemAt !== undefined) { fields.push('last_item_at = @last_item_at'); params.last_item_at = lastItemAt; }
   if (lastAnnouncedAt !== undefined) { fields.push('last_announced_at = @last_announced_at'); params.last_announced_at = lastAnnouncedAt; }
   if (lastCheckedAt !== undefined) { fields.push('last_checked_at = @last_checked_at'); params.last_checked_at = lastCheckedAt; }
   if (failCount !== undefined) { fields.push('fail_count = @fail_count'); params.fail_count = failCount; }

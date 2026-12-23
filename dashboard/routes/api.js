@@ -2806,7 +2806,15 @@ router.patch(
     if (b.message !== undefined) patch.message = b.message ? String(b.message).slice(0, 500) : null;
     if (b.embed !== undefined) patch.embed = b.embed ? 1 : 0;
     if (b.enabled !== undefined) patch.enabled = b.enabled ? 1 : 0;
-    res.json(serializeSub(socialModel.update(sub.id, patch)));
+    try {
+      socialModel.update(sub.id, patch);
+    } catch (err) {
+      if (!String(err.message).includes('UNIQUE')) throw err;
+      return res.status(409).json({ error: 'Dieser Account wird in diesem Kanal schon überwacht.' });
+    }
+    // Wieder eingeschaltet: Fehlerzähler zurücksetzen, sonst würde es beim nächsten Fehler sofort wieder pausiert
+    if (patch.enabled && !sub.enabled) socialModel.setState(sub.id, { failCount: 0 });
+    res.json(serializeSub(socialModel.get(sub.id)));
   }),
 );
 

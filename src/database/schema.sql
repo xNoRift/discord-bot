@@ -483,6 +483,7 @@ CREATE TABLE IF NOT EXISTS social_subscriptions (
   enabled       INTEGER NOT NULL DEFAULT 1,
   is_live       INTEGER NOT NULL DEFAULT 0, -- twitch: aktueller Stream-Status (Flankenerkennung)
   last_item_id  TEXT,                       -- youtube/tiktok: zuletzt gemeldetes Video / twitch: Stream-ID
+  last_item_at  INTEGER,                    -- Veröffentlichung des zuletzt gesehenen Beitrags
   last_announced_at INTEGER,
   last_checked_at   INTEGER,
   fail_count    INTEGER NOT NULL DEFAULT 0, -- aufeinanderfolgende Abruf-Fehler
