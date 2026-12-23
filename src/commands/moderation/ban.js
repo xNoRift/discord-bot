@@ -9,6 +9,6 @@ module.exports = makeModCommand({
   needs: 'ban',
   extra: withReason,
   async run({ interaction, user, reason }) {
-    return moderationService.act(interaction.guild, { action: 'ban', userId: user.id, reason, actorTag: interaction.user.tag });
+    return moderationService.act(interaction.guild, { action: 'ban', userId: user.id, reason, actorTag: interaction.user.tag, moderator: interaction.member });
   },
 });

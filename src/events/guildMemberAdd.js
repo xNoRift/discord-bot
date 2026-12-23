@@ -10,7 +10,7 @@ module.exports = {
   name: 'guildMemberAdd',
   async execute(member) {
     try {
-      await protectionService.onMemberJoin(member);
+      if (await protectionService.onMemberJoin(member)) return; // gekickt -> keine Rollen, keine Begrüßung
     } catch (err) {
       logger.error('[guildMemberAdd] Guild Protection:', err.message);
     }

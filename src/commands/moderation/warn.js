@@ -11,7 +11,7 @@ module.exports = makeModCommand({
   extra: withReason,
   async run({ interaction, user, reason }) {
     const r = await moderationService.warn(interaction.guild, {
-      userId: user.id, reason, moderatorId: interaction.user.id, actorTag: interaction.user.tag,
+      userId: user.id, reason, moderatorId: interaction.user.id, actorTag: interaction.user.tag, moderator: interaction.member,
     });
     return `⚠️ ${r.summary}.${r.limitHit ? '\n' + L('Warnlimit erreicht → Aktion: {action}.', 'Warning limit reached → action: {action}.', { action: r.limitHit }) : ''}`;
   },

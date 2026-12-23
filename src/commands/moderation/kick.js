@@ -9,6 +9,6 @@ module.exports = makeModCommand({
   needs: 'kick',
   extra: withReason,
   async run({ interaction, user, reason }) {
-    return moderationService.act(interaction.guild, { action: 'kick', userId: user.id, reason, actorTag: interaction.user.tag });
+    return moderationService.act(interaction.guild, { action: 'kick', userId: user.id, reason, actorTag: interaction.user.tag, moderator: interaction.member });
   },
 });

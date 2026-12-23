@@ -33,7 +33,7 @@ module.exports = {
     if (message.author?.bot || !message.inGuild()) return;
 
     try {
-      await protectionService.onMessage(message);
+      if (await protectionService.onMessage(message)) return; // gelöscht -> kein XP, kein Zähl-Spiel, kein Vorschlag
     } catch (err) {
       logger.warn('[messageCreate] Guild Protection:', err.message);
     }

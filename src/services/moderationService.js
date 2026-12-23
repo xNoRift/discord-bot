@@ -40,6 +40,19 @@ function assertHierarchy(me, member) {
   }
 }
 
+/**
+ * Slash-Befehle: niemand darf jemanden moderieren, der in der Rollenliste gleich hoch oder höher steht
+ * (so macht es Discord selbst auch). Ohne `moderator` (Dashboard) gilt nur die Prüfung der Bot-Rolle.
+ */
+function assertModerator(moderator, member) {
+  if (!moderator || moderator.id === member.guild.ownerId) return;
+  if (moderator.id === member.id) throw new Error(L('Du kannst dich nicht selbst moderieren.', 'You cannot moderate yourself.'));
+  if (member.id === member.guild.ownerId) throw new Error(L('Der Server-Inhaber kann nicht moderiert werden.', 'The server owner cannot be moderated.'));
+  if (member.roles.highest.comparePositionTo(moderator.roles.highest) >= 0) {
+    throw new Error(L('Dieses Mitglied hat die gleiche oder eine höhere Rolle als du.', 'This member has the same or a higher role than you.'));
+  }
+}
+
 const idList = (str) => String(str || '').split(',').map((x) => x.trim()).filter(Boolean);
 
 /** Ist das Mitglied laut Moderations-Einstellungen von Mod-Aktionen ausgenommen? */
@@ -70,11 +83,11 @@ function canUse(member, action, cfg) {
   return member.permissions.has(flag);
 }
 
-async function act(guild, { action, userId, reason, minutes, actorTag }) {
+async function act(guild, { action, userId, reason, minutes, actorTag, moderator }) {
   if (!ACTIONS.includes(action)) throw new Error(L('Unbekannte Aktion.', 'Unknown action.'));
   if (!/^\d{5,25}$/.test(String(userId || ''))) throw new Error(L('Bitte eine gültige Discord-User-ID angeben.', 'Please provide a valid Discord user ID.'));
   const why = String(reason || '').trim().slice(0, 400) || L('Kein Grund angegeben', 'No reason given');
-  const auditReason = `${why} — via Dashboard${actorTag ? ` (${actorTag})` : ''}`;
+  const auditReason = `${why} — via ${moderator ? 'Bot' : 'Dashboard'}${actorTag ? ` (${actorTag})` : ''}`;
 
   const cfg = moduleSettings.get(guild.id, 'moderation');
   const me = guild.members.me ?? (await guild.members.fetchMe());
@@ -85,7 +98,8 @@ async function act(guild, { action, userId, reason, minutes, actorTag }) {
     const member = await guild.members.fetch(userId).catch(() => null);
     if (!member) throw new Error(L('Mitglied ist nicht auf dem Server.', 'Member is not on the server.'));
     assertHierarchy(me, member);
-    assertNotIgnored(cfg, member);
+    assertModerator(moderator, member);
+    if (action === 'timeout') assertNotIgnored(cfg, member); // Aufheben ist immer erlaubt
     if (action === 'untimeout') {
       await member.timeout(null, auditReason);
       summary = L('Timeout für {user} aufgehoben', 'Timeout removed for {user}', { user: member.user.tag });
@@ -104,6 +118,7 @@ async function act(guild, { action, userId, reason, minutes, actorTag }) {
     const member = await guild.members.fetch(userId).catch(() => null);
     if (!member) throw new Error(L('Mitglied ist nicht auf dem Server.', 'Member is not on the server.'));
     assertHierarchy(me, member);
+    assertModerator(moderator, member);
     assertNotIgnored(cfg, member);
     if (cfg.dmOnAction) await member.send(L('Du wurdest von **{guild}** gekickt.\nGrund: {why}', 'You have been kicked from **{guild}**.\nReason: {why}', { guild: guild.name, why })).catch(() => null);
     await member.kick(auditReason);
@@ -113,6 +128,7 @@ async function act(guild, { action, userId, reason, minutes, actorTag }) {
     const member = await guild.members.fetch(userId).catch(() => null);
     if (member) {
       assertHierarchy(me, member);
+      assertModerator(moderator, member);
       assertNotIgnored(cfg, member);
       if (cfg.dmOnAction) await member.send(L('Du wurdest von **{guild}** gebannt.\nGrund: {why}', 'You have been banned from **{guild}**.\nReason: {why}', { guild: guild.name, why })).catch(() => null);
     }
@@ -150,12 +166,13 @@ async function act(guild, { action, userId, reason, minutes, actorTag }) {
  * Verwarnt ein Mitglied und wendet bei Erreichen des Warnlimits die eingestellte Aktion an.
  * @returns {Promise<{summary:string, count:number, limitHit:string|null}>}
  */
-async function warn(guild, { userId, reason, moderatorId, actorTag }) {
+async function warn(guild, { userId, reason, moderatorId, actorTag, moderator }) {
   if (!/^\d{5,25}$/.test(String(userId || ''))) throw new Error(L('Bitte eine gültige Discord-User-ID angeben.', 'Please provide a valid Discord user ID.'));
   const cfg = moduleSettings.get(guild.id, 'moderation');
   const why = String(reason || '').trim().slice(0, 400) || L('Kein Grund angegeben', 'No reason given');
   const member = await guild.members.fetch(userId).catch(() => null);
   if (!member) throw new Error(L('Mitglied ist nicht auf dem Server.', 'Member is not on the server.'));
+  assertModerator(moderator, member);
   assertNotIgnored(cfg, member);
   const count = modWarns.add(guild.id, userId, moderatorId, why);
   if (cfg.dmOnAction) {
