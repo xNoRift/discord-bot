@@ -20,7 +20,7 @@ if (!process.env.TEST_LOG) for (const k of Object.keys(logger)) logger[k] = () =
 
 const { Collection, PermissionsBitField } = require('discord.js');
 const client = require('../src/core/client');
-client.user = { id: '999', tag: 'Bot#0', username: 'Bot', displayAvatarURL: () => 'https://cdn.example/a.png' };
+client.user = { id: '999', tag: 'Bot#0', username: 'Bot', displayAvatarURL: () => 'https://cdn.discordapp.com/a.png' };
 
 let seq = 100000000000000000n;
 const newId = () => String(++seq);
@@ -38,8 +38,8 @@ function makeMember(guild, { id = newId(), username = `nutzer${id.slice(-4)}`, d
   const calls = [];
   const cache = new Collection(roles.map((r) => [r.id, r]));
   const member = {
-    id, guild, displayName: displayName ?? username, nickname: null, pending: false, displayAvatarURL: () => 'https://cdn.example/a.png',
-    user: { id, username, tag: username, bot, createdTimestamp: 0, displayAvatarURL: () => 'https://cdn.example/a.png' },
+    id, guild, displayName: displayName ?? username, nickname: null, pending: false, displayAvatarURL: () => 'https://cdn.discordapp.com/a.png',
+    user: { id, username, tag: username, bot, createdTimestamp: 0, displayAvatarURL: () => 'https://cdn.discordapp.com/a.png' },
     permissions: new PermissionsBitField(perms),
     voice: {},
     calls,

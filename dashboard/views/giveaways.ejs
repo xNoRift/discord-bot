@@ -9,7 +9,8 @@
   <p>Erstelle Giveaways, lose neu aus und verwalte die Gewinnerrolle.</p>
 </div>
 
-<script>window.IS_OWNER = <%= (typeof isOwner !== 'undefined' && isOwner) ? 'true' : 'false' %>;</script>
+
+<script type="application/json" id="pageData">{ "isOwner": <%= typeof isOwner !== 'undefined' && isOwner ? 'true' : 'false' %> }</script>
 
 <div class="module-status" id="moduleStatus">
   <span class="module-status__dot"></span>
