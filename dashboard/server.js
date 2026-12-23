@@ -67,8 +67,9 @@ function createApp() {
 
   // Größeres Limit nur für Avatar-Uploads (Bild als Base64).
   const bigJson = express.json({ limit: '12mb' });
-  app.use((req, res, next) => (/\/(avatar|uploads)$/.test(req.path) ? bigJson(req, res, next) : next()));
-  app.use(express.json({ limit: '100kb' }));
+  const smallJson = express.json({ limit: '100kb' });
+  const isBigUpload = (req) => /\/(avatar|uploads)$/.test(req.path);
+  app.use((req, res, next) => (isBigUpload(req) ? next() : smallJson(req, res, next)));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
   // Öffentlich ausgelieferte Uploads (Embed-Bilder): VOR der Session, damit Discord sie ohne Cookies abrufen kann
@@ -122,6 +123,9 @@ function createApp() {
   );
 
   app.use(csrfToken);
+
+  // Große Bild-Uploads erst nach der Session und nur für Angemeldete einlesen (sonst könnte jeder den Speicher füllen)
+  app.use((req, res, next) => (isBigUpload(req) && req.session?.user?.id ? bigJson(req, res, next) : next()));
 
   // View-Locals
   app.use((req, res, next) => {

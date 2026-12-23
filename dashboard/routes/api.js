@@ -17,6 +17,7 @@ const ticketPanels = require('../../src/database/models/ticketPanels');
 const ticketTranscripts = require('../../src/database/models/ticketTranscripts');
 const optionEmbeds = require('../../src/utils/optionEmbeds');
 const priceUtil = require('../../src/utils/price');
+const { assertPublicUrl } = require('../../src/utils/safeFetch');
 const giveawaysModel = require('../../src/database/models/giveaways');
 const giveawayTicketButtons = require('../../src/database/models/giveawayTicketButtons');
 const appModel = require('../../src/database/models/applications');
@@ -734,6 +735,7 @@ router.post(
   asyncHandler(async (req, res) => {
     const channelId = req.body.channelId ? String(req.body.channelId) : null;
     if (channelId) {
+      if (!req.guild.channels.cache.get(channelId)?.isTextBased()) return res.status(400).json({ error: 'Kanal nicht gefunden oder kein Textkanal.' });
       settingsModel.update(req.guild.id, {
         tempvoice_interface_channel_id: channelId,
         tempvoice_interface_message_id: null,
@@ -1027,6 +1029,12 @@ router.post(
     const url = String(req.body.url || '').trim().slice(0, 500);
     if (!name || !/^https?:\/\/.+/i.test(url)) {
       return res.status(400).json({ error: 'Name und eine gültige http(s)-URL angeben.' });
+    }
+    try {
+      await assertPublicUrl(url);
+    } catch (err) {
+      if (err.code !== 'ENOTFOUND' && err.code !== 'EAI_AGAIN') return res.status(400).json({ error: err.message });
+      return res.status(400).json({ error: 'Diese Adresse wurde nicht gefunden. Bitte den Link prüfen.' });
     }
     if (musicStations.count(req.guild.id) >= 30) {
       return res.status(400).json({ error: 'Maximal 30 eigene Sender.' });
@@ -2259,6 +2267,9 @@ router.get('/guilds/:guildId/clubs', (req, res) => {
   res.json(clubsModel.list(req.params.guildId).map((c) => serializeClub(req.guild, c)));
 });
 
+/** Rollennamen können keine Server-Emojis darstellen (dort stünde nur „<:name:id>“) – die werden weggelassen. */
+const clubRoleName = (emoji, name) => `${emoji && !emoji.startsWith('<') ? emoji + ' ' : ''}${name}`.slice(0, 100);
+
 router.post(
   '/guilds/:guildId/clubs',
   actionLimiter,
@@ -2269,6 +2280,8 @@ router.post(
     const name = String(b.name || '').trim().slice(0, 60);
     if (!name) return res.status(400).json({ error: 'Bitte einen Club-Namen angeben.' });
     if (clubsModel.list(req.params.guildId).length >= 100) return res.status(400).json({ error: 'Maximal 100 Clubs pro Server.' });
+    const emoji = buttonEmojiInput(b.emoji);
+    if (emoji === undefined) return res.status(400).json({ error: BAD_EMOJI });
     const leaderId = snowflake(b.leaderId);
     if (!leaderId) return res.status(400).json({ error: 'Bitte die Nutzer-ID des Club-Leiters angeben.' });
     if (clubsModel.ledBy(req.params.guildId, leaderId) >= cfg.maxClubsPerUser) {
@@ -2281,7 +2294,7 @@ router.post(
     let channel = null;
     try {
       if (cfg.createRole) {
-        role = await req.guild.roles.create({ name: `${b.emoji ? b.emoji + ' ' : ''}${name}`.slice(0, 100), mentionable: true, reason: 'Club erstellt' });
+        role = await req.guild.roles.create({ name: clubRoleName(emoji, name), mentionable: true, reason: 'Club erstellt' });
       }
       if (cfg.createChannel) {
         const parent = cfg.categoryId && req.guild.channels.cache.get(cfg.categoryId)?.type === ChannelType.GuildCategory ? cfg.categoryId : undefined;
@@ -2305,7 +2318,7 @@ router.post(
       guildId: req.params.guildId,
       name,
       description: b.description ? String(b.description).slice(0, 300) : null,
-      emoji: b.emoji ? String(b.emoji).slice(0, 16) : null,
+      emoji,
       leaderId,
       roleId: role?.id,
       channelId: channel?.id,
@@ -2326,7 +2339,10 @@ router.patch(
     const patch = {};
     if (b.name !== undefined && String(b.name).trim()) patch.name = String(b.name).trim().slice(0, 60);
     if (b.description !== undefined) patch.description = String(b.description).slice(0, 300) || null;
-    if (b.emoji !== undefined) patch.emoji = String(b.emoji).slice(0, 16) || null;
+    if (b.emoji !== undefined) {
+      patch.emoji = buttonEmojiInput(b.emoji);
+      if (patch.emoji === undefined) return res.status(400).json({ error: BAD_EMOJI });
+    }
     if (b.leaderId !== undefined) {
       const lid = snowflake(b.leaderId);
       if (!lid) return res.status(400).json({ error: 'Ungültige Nutzer-ID.' });
@@ -2338,7 +2354,7 @@ router.patch(
       await addRole(req.guild, lid, club.role_id);
     }
     const updated = clubsModel.update(club.id, patch);
-    if (patch.name && club.role_id) await req.guild.roles.cache.get(club.role_id)?.setName(`${updated.emoji ? updated.emoji + ' ' : ''}${patch.name}`.slice(0, 100)).catch(() => null);
+    if (patch.name && club.role_id) await req.guild.roles.cache.get(club.role_id)?.setName(clubRoleName(updated.emoji, patch.name)).catch(() => null);
     res.json(serializeClub(req.guild, updated));
   }),
 );

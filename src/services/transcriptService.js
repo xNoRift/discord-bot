@@ -258,7 +258,9 @@ async function send(channel, ticket, messages) {
   const file = textFile(ticket, messages);
   const embed = new EmbedBuilder()
     .setColor(config.branding.color)
-    .setTitle(ticket.application_id ? `📄 Transkript – Bewerber-Chat #${ticket.application_id}` : `📄 Transkript – Ticket #${ticket.number}`)
+    .setTitle(ticket.application_id
+        ? L('📄 Transkript – Bewerber-Chat #{n}', '📄 Transcript – applicant chat #{n}', { n: ticket.application_id })
+        : L('📄 Transkript – Ticket #{n}', '📄 Transcript – ticket #{n}', { n: ticket.number }))
     .addFields(
       { name: L('Ersteller', 'Creator'), value: `<@${ticket.opener_id}>`, inline: true },
       { name: L('Nachrichten', 'Messages'), value: String(messages.length), inline: true },

@@ -134,17 +134,17 @@ module.exports = {
           return interaction.editReply({ embeds: [embeds.success(L('🔓 Wieder geöffnet', '🔓 Reopened'), L('Das Ticket ist wieder offen.', 'The ticket is open again.'))] });
         case 'rename': {
           const name = await ticketService.renameTicket(channel, member, interaction.options.getString('name'));
-          return interaction.editReply({ embeds: [embeds.success('✏️ Umbenannt', `Neuer Name: **#${name}**`)] });
+          return interaction.editReply({ embeds: [embeds.success(L('✏️ Umbenannt', '✏️ Renamed'), L('Neuer Name: **#{name}**', 'New name: **#{name}**', { name }))] });
         }
         case 'add': {
           const user = interaction.options.getUser('nutzer');
           await ticketService.addMemberToTicket(channel, member, user);
-          return interaction.editReply({ embeds: [embeds.success(L('➕ Hinzugefügt', '➕ Added'), `<@${user.id}> hat jetzt Zugriff.`)] });
+          return interaction.editReply({ embeds: [embeds.success(L('➕ Hinzugefügt', '➕ Added'), L('{user} hat jetzt Zugriff.', '{user} now has access.', { user: `<@${user.id}>` }))] });
         }
         case 'remove': {
           const user = interaction.options.getUser('nutzer');
           await ticketService.removeMemberFromTicket(channel, member, user);
-          return interaction.editReply({ embeds: [embeds.success('➖ Entfernt', `<@${user.id}> hat keinen Zugriff mehr.`)] });
+          return interaction.editReply({ embeds: [embeds.success(L('➖ Entfernt', '➖ Removed'), L('{user} hat keinen Zugriff mehr.', '{user} no longer has access.', { user: `<@${user.id}>` }))] });
         }
         case 'closerequest':
           await ticketService.requestClose(channel, member);
@@ -153,7 +153,7 @@ module.exports = {
           await ticketService.deleteTicket(channel, member);
           return interaction.editReply({ embeds: [embeds.warning(L('🗑️ Wird gelöscht', '🗑️ Deleting'), L('Der Kanal wird gleich entfernt.', 'The channel will be removed shortly.'))] });
         default:
-          return interaction.editReply({ embeds: [embeds.error(undefined, 'Unbekannter Unterbefehl.')] });
+          return interaction.editReply({ embeds: [embeds.error(undefined, L('Unbekannter Unterbefehl.', 'Unknown subcommand.'))] });
       }
     } catch (err) {
       return interaction.editReply({ embeds: [embeds.error(undefined, err.message)] });

@@ -60,7 +60,7 @@ async function handleMessage(message) {
       guildId: message.guild.id,
       category: 'general',
       type: 'suggestion',
-      title: '💡 Neuer Vorschlag',
+      title: L('💡 Neuer Vorschlag', '💡 New suggestion'),
       color: config.branding.color,
       fields: [
         { name: L('Von', 'From'), value: `<@${message.author.id}>`, inline: true },

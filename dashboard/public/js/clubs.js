@@ -20,7 +20,7 @@ function memberRow(clubId, m) {
 function clubCard(c) {
   return `<div class="card">
     <div class="card__head">
-      <h2>${escapeHtml(c.emoji || '🛡️')} ${escapeHtml(c.name)} <span class="muted">(${c.members.length})</span></h2>
+      <h2>${Dash.emojiHtml(c.emoji || '🛡️')} ${escapeHtml(c.name)} <span class="muted">(${c.members.length})</span></h2>
       <div class="spacer"></div>
       <button type="button" class="btn btn--ghost btn--sm" data-edit="${c.id}">${icon('edit', 'icon--sm')} Bearbeiten</button>
     </div>
@@ -52,7 +52,7 @@ function clubModal(club) {
     <form id="clubForm" class="form">
       <div class="col-2">
         <div class="field"><label>Name</label><input name="name" required maxlength="60" value="${escapeHtml(club?.name || '')}" /></div>
-        <div class="field"><label>Emoji</label><input name="emoji" maxlength="16" data-emoji="one" value="${escapeHtml(club?.emoji || '')}" /></div>
+        <div class="field"><label>Emoji</label><input name="emoji" maxlength="80" data-emoji="one" value="${escapeHtml(club?.emoji || '')}" /></div>
       </div>
       <div class="field"><label>Beschreibung</label><textarea name="description" rows="2" maxlength="300">${escapeHtml(club?.description || '')}</textarea></div>
       <div class="field"><label>${club ? 'Neuer Leiter (Nutzer-ID, optional)' : 'Leiter (Nutzer-ID)'}</label><input name="leaderId" ${club ? '' : 'required'} placeholder="z. B. 123456789012345678" /><small>Discord: Profil → Rechtsklick → „Nutzer-ID kopieren" (Entwicklermodus).</small></div>

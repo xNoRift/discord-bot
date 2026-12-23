@@ -44,7 +44,7 @@ document.getElementById('tvMakeHub').addEventListener('click', async () => {
     if (sel) {
       // Falls der frische Kanal noch nicht im Cache ist, Option manuell ergänzen
       if (![...sel.options].some((o) => o.value === r.id)) {
-        sel.insertAdjacentHTML('beforeend', `<option value="${r.id}">🔊 ${r.name}</option>`);
+        sel.add(new Option(`🔊 ${r.name}`, r.id));
       }
       sel.value = r.id;
       sel.dispatchEvent(new Event('change', { bubbles: true }));

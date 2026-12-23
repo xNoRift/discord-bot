@@ -172,3 +172,49 @@ test('Eingaben: Emoji nicht abschneiden, Grenzen prüfen, keine Objekte in Einst
   assert.equal(patched.data.name, 'P');
   assert.equal(patched.data.title.length, 256);
 });
+
+test('Clubs, Sender, Interface-Kanal: ungültige Eingaben werden abgelehnt', async () => {
+  const { guild, admin } = setup();
+  const b = browser();
+  await b.login(admin);
+  const api = async (path, method, body) => {
+    const r = await b.req(`/api/guilds/${guild.id}${path}`, { method, body });
+    return { status: r.status, data: await r.json() };
+  };
+  require('../src/database/models/moduleSettings').update(guild.id, 'clubs', { enabled: true, createRole: true, createChannel: false });
+  let roleName;
+  guild.roles.create = async (o) => { roleName = o.name; return makeRole(guild, { name: o.name }); };
+  const emoji = '<:super:123456789012345678>';
+  const club = await api('/clubs', 'POST', { name: 'Adler', emoji, leaderId: admin.id });
+  assert.equal(club.status, 200, JSON.stringify(club.data));
+  assert.equal(club.data.emoji, emoji);
+  assert.equal(roleName, 'Adler');
+  assert.equal((await api(`/clubs/${club.data.id}`, 'PATCH', { emoji: 'kein emoji' })).status, 400);
+
+  assert.equal((await api('/music/stations', 'POST', { name: 'X', url: 'http://127.0.0.1:3000/' })).status, 400);
+  assert.equal((await api('/music/stations', 'POST', { name: 'X', url: 'http://8.8.8.8/radio' })).status, 200);
+  assert.equal((await api('/tempvoice/post-interface', 'POST', { channelId: '123456789012345678' })).status, 400);
+});
+
+test('Große Uploads werden ohne Anmeldung gar nicht erst eingelesen', async () => {
+  const { guild, admin } = setup();
+  const big = { data: 'A'.repeat(300 * 1024) };
+  assert.equal((await browser().req(`/api/guilds/${guild.id}/uploads`, { method: 'POST', body: big })).status, 401);
+  const b = browser();
+  await b.login(admin);
+  const r = await b.req(`/api/guilds/${guild.id}/uploads`, { method: 'POST', body: big });
+  assert.equal(r.status, 400); // eingelesen, aber kein Bild
+});
+
+test('Alle Slash-Commands haben eine englische Beschreibung', () => {
+  const en = require('../src/locales/commands.json');
+  const { collectFiles } = require('../src/handlers/loaders');
+  const missing = [];
+  const walk = (o) => {
+    if (/[a-z]{3}/i.test(o.description || '') && !en[o.description] && !Object.values(en).includes(o.description)) missing.push(o.description);
+    if (en[o.description]) assert.ok(en[o.description].length <= 100);
+    (o.options || []).forEach(walk);
+  };
+  for (const f of collectFiles(require('node:path').join(__dirname, '../src/commands'))) walk(require(f).data.toJSON());
+  assert.deepEqual(missing, []);
+});
