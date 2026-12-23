@@ -69,3 +69,22 @@ test('OAuth-Tokens: gelöschte (NULL) zählen nicht als „verschlüsselt“', (
   assert.equal(users.encryptLegacyTokens(), 0);
   assert.equal(users.get('2').access_token, 'klar');
 });
+
+test('Backup: vollständig, und ein abgebrochenes blockiert den Tag nicht', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const Database = require('better-sqlite3');
+  const m = require('../src/services/maintenanceService');
+  const settings = require('../src/database/models/settings');
+  settings.update('555', { suggestions_channel_id: '777' });
+  const target = path.join(m.backupDir, `database-${new Date().toISOString().slice(0, 10)}.sqlite`);
+  fs.mkdirSync(m.backupDir, { recursive: true });
+  fs.rmSync(target, { force: true });
+  fs.writeFileSync(`${target}.tmp`, 'halb geschrieben');
+  await m.backupIfNeeded();
+  assert.deepEqual(fs.readdirSync(m.backupDir), [path.basename(target)]);
+  const copy = new Database(target, { readonly: true });
+  assert.equal(copy.pragma('integrity_check', { simple: true }), 'ok');
+  assert.equal(copy.prepare("SELECT suggestions_channel_id c FROM guild_settings WHERE guild_id='555'").get().c, '777');
+  copy.close();
+});

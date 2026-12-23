@@ -24,6 +24,11 @@ const pageRoutes = require('./routes/pages');
 const apiRoutes = require('./routes/api');
 const twitchRoutes = require('./routes/twitch');
 
+/** Eigene Adresse: hochgeladene Bilder werden immer darüber verlinkt, auch wenn man das Dashboard z. B. per IP öffnet. */
+function ownOrigin() {
+  try { return [new URL(config.dashboard.url).origin]; } catch { return []; }
+}
+
 function createApp() {
   const app = express();
 
@@ -49,7 +54,7 @@ function createApp() {
           defaultSrc: ["'self'"],
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'https://cdn.discordapp.com', 'https://media.discordapp.net', 'data:'],
+          imgSrc: ["'self'", 'https://cdn.discordapp.com', 'https://media.discordapp.net', 'https://*.ytimg.com', ...ownOrigin(), 'data:'],
           connectSrc: ["'self'"],
           fontSrc: ["'self'"],
           objectSrc: ["'none'"],

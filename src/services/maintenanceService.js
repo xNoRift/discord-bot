@@ -31,9 +31,14 @@ async function backupIfNeeded() {
   const target = path.join(backupDir, todayName());
   if (fs.existsSync(target)) return;
 
-  await db.backup(target);
-  try { fs.chmodSync(target, 0o600); } catch { /* Windows: ignorieren */ }
+  // Erst unter anderem Namen schreiben: Ein abgebrochenes Backup (Neustart) gälte sonst als „für heute erledigt“
+  const partial = `${target}.tmp`;
+  fs.rmSync(partial, { force: true });
+  await db.backup(partial);
+  try { fs.chmodSync(partial, 0o600); } catch { /* Windows: ignorieren */ }
+  fs.renameSync(partial, target);
 
+  for (const f of fs.readdirSync(backupDir)) if (f.endsWith('.tmp')) fs.rmSync(path.join(backupDir, f), { force: true });
   const files = fs.readdirSync(backupDir).filter((f) => /^database-\d{4}-\d{2}-\d{2}\.sqlite$/.test(f)).sort();
   for (const old of files.slice(0, Math.max(0, files.length - BACKUP_KEEP))) {
     fs.unlinkSync(path.join(backupDir, old));
@@ -68,4 +73,4 @@ function start() {
   timer.unref?.();
 }
 
-module.exports = { start, runAll };
+module.exports = { start, runAll, backupIfNeeded, backupDir };

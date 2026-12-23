@@ -3,9 +3,9 @@
 ## Einmalige Einrichtung auf dem Server (root-Server, Debian/Ubuntu)
 
 ```bash
-# 1. Node 20 + Build-Tools
+# 1. Node 22 + Build-Tools (mit älteren Versionen funktioniert die Musik nicht)
 apt update && apt install -y curl git build-essential python3
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt install -y nodejs
 
 # 2. Projekt klonen
@@ -45,7 +45,8 @@ pm2 startup      # den ausgegebenen Befehl noch ausführen -> Autostart
 ```bash
 cd /root/DiscordBotV1
 git pull
-npm ci                    # nur nötig, wenn package.json sich geändert hat (schadet aber nie)
+npm ci                    # nur nötig, wenn package.json oder package-lock.json sich geändert hat (schadet aber nie)
+npm test                  # optional: prüft die Kernfunktionen ohne Verbindung zu Discord
 npm run deploy:global     # nur nötig, wenn Slash-Commands sich geändert haben (GLOBAL, für alle Server)
 pm2 restart norift
 pm2 logs norift --lines 20 --nostream
@@ -53,9 +54,24 @@ pm2 logs norift --lines 20 --nostream
 
 ## Backup der Datenbank
 
+Der Bot sichert die Datenbank jeden Tag selbst nach `data/backups/` (14 Tage lang).
+
+> Die laufende `database.sqlite` **nicht** einfach mit `cp` kopieren: Die neuesten Änderungen stehen in
+> `database.sqlite-wal` und würden fehlen. Entweder ein Backup aus `data/backups/` nehmen oder:
+
 ```bash
-# einmalig / per Cronjob
-cp /root/DiscordBotV1/data/database.sqlite ~/backup-$(date +%F).sqlite
+apt install -y sqlite3
+sqlite3 /root/DiscordBotV1/data/database.sqlite ".backup '/root/backup-$(date +%F).sqlite'"
+```
+
+**Wiederherstellen:**
+
+```bash
+cd /root/DiscordBotV1
+pm2 stop norift
+mkdir -p ~/alte-datenbank && mv data/database.sqlite* ~/alte-datenbank/   # -wal und -shm müssen mit weg
+cp data/backups/database-JJJJ-MM-TT.sqlite data/database.sqlite
+pm2 start norift
 ```
 
 ## Regeln
