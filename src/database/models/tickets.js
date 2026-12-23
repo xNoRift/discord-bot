@@ -112,7 +112,7 @@ function listStaleOpen(beforeTs) {
 function countOpenByUser(guildId, userId, categoryId = null) {
   return db
     .prepare(
-      `SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND opener_id = ? AND status IN ('open','closed') AND application_id IS NULL${categoryId ? ' AND category_id = ?' : ''}`,
+      `SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND opener_id = ? AND status IN ('open','closed') AND application_id IS NULL AND COALESCE(is_modmail, 0) = 0${categoryId ? ' AND category_id = ?' : ''}`,
     )
     .get(guildId, userId, ...(categoryId ? [categoryId] : [])).n;
 }
@@ -171,7 +171,7 @@ function stats(guildId) {
 }
 
 function claim(id, userId) {
-  db.prepare('UPDATE tickets SET claimed_by = ?, claimed_at = ? WHERE id = ?').run(
+  db.prepare('UPDATE tickets SET claimed_by = ?, claimed_at = ?, team_alerted_at = NULL WHERE id = ?').run(
     userId,
     Date.now(),
     id,
@@ -180,7 +180,7 @@ function claim(id, userId) {
 }
 
 function unclaim(id) {
-  db.prepare('UPDATE tickets SET claimed_by = NULL, claimed_at = NULL WHERE id = ?').run(id);
+  db.prepare('UPDATE tickets SET claimed_by = NULL, claimed_at = NULL, team_alerted_at = NULL WHERE id = ?').run(id);
   return get(id);
 }
 
@@ -191,11 +191,24 @@ function close(id, userId) {
   return get(id);
 }
 
+/** Wieder öffnen zählt als Aktivität – sonst schließt Auto-Close das Ticket beim nächsten Durchlauf sofort wieder. */
 function reopen(id) {
+  const now = Date.now();
   db.prepare(
-    "UPDATE tickets SET status = 'open', reopened_at = ?, closed_at = NULL, closed_by = NULL WHERE id = ?",
-  ).run(Date.now(), id);
+    `UPDATE tickets SET status = 'open', reopened_at = ?, closed_at = NULL, closed_by = NULL,
+       last_activity_at = ?, alerted_at = NULL, team_alerted_at = NULL WHERE id = ?`,
+  ).run(now, now, id);
   return get(id);
+}
+
+/** Kanalname vor dem Schließen merken. */
+function setOpenName(id, name) {
+  db.prepare('UPDATE tickets SET open_name = ? WHERE id = ?').run(name ?? null, id);
+}
+
+/** Alle nicht gelöschten Tickets eines Servers (für den Abgleich mit den vorhandenen Kanälen). */
+function listExisting(guildId) {
+  return db.prepare("SELECT * FROM tickets WHERE guild_id = ? AND status IN ('open','closed')").all(guildId);
 }
 
 function markDeleted(id, userId) {
@@ -230,5 +243,7 @@ module.exports = {
   unclaim,
   close,
   reopen,
+  setOpenName,
+  listExisting,
   markDeleted,
 };

@@ -40,6 +40,27 @@ function ensureColumn(table, column, definition) {
   return false;
 }
 
+/**
+ * Daten-Migration, die pro Datenbank genau EINMAL läuft (Merker in Tabelle db_migrations).
+ * `skip` = die Migration ist in dieser DB nachweislich schon früher gelaufen -> nur abhaken.
+ */
+db.exec('CREATE TABLE IF NOT EXISTS db_migrations (key TEXT PRIMARY KEY, done_at INTEGER NOT NULL)');
+function once(key, skip, fn) {
+  if (db.prepare('SELECT 1 FROM db_migrations WHERE key = ?').get(key)) return;
+  try {
+    db.transaction(() => {
+      if (!skip) fn();
+      db.prepare('INSERT INTO db_migrations (key, done_at) VALUES (?, ?)').run(key, Date.now());
+    })();
+  } catch (err) {
+    logger.warn(`[db] Migration ${key}: ${err.message}`);
+  }
+}
+const hasColumn = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+// Diese Spalte kam NACH den beiden früher bei jedem Start wiederholten Migrationen dazu:
+// ist sie schon da, sind die beiden bereits gelaufen.
+const migratedBefore = hasColumn('guild_settings', 'ticket_spam_count');
+
 // Beispiele fuer zukuenftige, rueckwaertskompatible Ergaenzungen:
 ensureColumn('guild_settings', 'bot_prefix', "TEXT DEFAULT '!'");
 ensureColumn('giveaways', 'description', 'TEXT');
@@ -115,10 +136,11 @@ ensureColumn('ticket_panels', 'claim_category_id', 'TEXT');
 ensureColumn('ticket_panels', 'autoclose_hours', 'INTEGER DEFAULT 0');
 ensureColumn('ticket_panels', 'image_url', 'TEXT');
 ensureColumn('ticket_panels', 'thumbnail_url', 'TEXT');
-// Ticket-Kanalname: Standard von Nummer auf Benutzername umgestellt
-try {
+// Ticket-Kanalname: Standard von Nummer auf Benutzername umgestellt (einmalig – wer danach bewusst
+// „ticket-{number}“ einstellt, behält es auch nach einem Neustart)
+once('ticket-name-user', migratedBefore, () => {
   db.exec("UPDATE guild_settings SET ticket_name_format = 'ticket-{user}' WHERE ticket_name_format = 'ticket-{number}' OR ticket_name_format IS NULL");
-} catch { /* ignore */ }
+});
 
 ensureColumn('ticket_panels', 'panel_layout', "TEXT DEFAULT 'buttons'");
 // Einmal-Migration: altes use_select-Flag -> panel_layout (stabil, weil der Editor beide Spalten synchron hält)
@@ -178,6 +200,7 @@ ensureColumn('tickets', 'team_alerted_at', 'INTEGER');
 ensureColumn('tickets', 'close_request_by', 'TEXT');
 ensureColumn('tickets', 'close_request_at', 'INTEGER');
 ensureColumn('tickets', 'close_answers', 'TEXT');
+ensureColumn('tickets', 'open_name', 'TEXT'); // Kanalname vor dem Schließen (für „Wieder öffnen“)
 ensureColumn('guild_settings', 'tempvoice_interface_channel_id', 'TEXT');
 ensureColumn('guild_settings', 'tempvoice_interface_message_id', 'TEXT');
 ensureColumn('temp_voice_channels', 'panel_message_id', 'TEXT');
@@ -214,7 +237,8 @@ if (spamColsNew) {
 }
 
 // Einmal-Migration: alte einzelne Giveaway-Ticket-Konfiguration (Spalten oben) -> erster Eintrag in giveaway_ticket_buttons
-try {
+// (nur einmal, sonst tauchen im Dashboard gelöschte Buttons nach jedem Neustart wieder auf)
+once('giveaway-ticket-buttons', migratedBefore, () => {
   db.exec(`
     INSERT INTO giveaway_ticket_buttons (guild_id, label, discord_category_id, support_role_id, name_format, welcome_message, show_prize, position, created_at)
     SELECT guild_id, 'Ticket erstellen', giveaway_ticket_category_id, giveaway_ticket_support_role_id, giveaway_ticket_name_format, giveaway_ticket_welcome_message, 1, 0, ${Date.now()}
@@ -222,7 +246,7 @@ try {
     WHERE (giveaway_ticket_category_id IS NOT NULL OR giveaway_ticket_support_role_id IS NOT NULL OR giveaway_ticket_name_format IS NOT NULL OR giveaway_ticket_welcome_message IS NOT NULL)
       AND guild_id NOT IN (SELECT guild_id FROM giveaway_ticket_buttons)
   `);
-} catch { /* ignore */ }
+});
 
 logger.info(`[db] Datenbank verbunden: ${config.database.path}`);
 

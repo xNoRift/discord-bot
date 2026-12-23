@@ -6,6 +6,20 @@ const { L } = require('./i18n');
  * Hilfsfunktionen zum Parsen und Formatieren von Zeitangaben.
  */
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Erkannte Einheiten in parseDuration (Deutsch + Englisch, kurz + ausgeschrieben). */
+const UNIT_NAMES = [
+  [1000, ['s', 'sec', 'secs', 'second', 'seconds', 'sek', 'sekunde', 'sekunden']],
+  [60 * 1000, ['m', 'min', 'mins', 'minute', 'minutes', 'minuten']],
+  [60 * 60 * 1000, ['h', 'hr', 'hrs', 'hour', 'hours', 'std', 'stunde', 'stunden']],
+  [DAY, ['d', 'day', 'days', 't', 'tag', 'tage', 'tagen']],
+  [7 * DAY, ['w', 'week', 'weeks', 'wo', 'woche', 'wochen']],
+  [30 * DAY, ['mo', 'month', 'months', 'monat', 'monate', 'monaten']],
+  [365 * DAY, ['y', 'year', 'years', 'j', 'jahr', 'jahre', 'jahren']],
+];
+const UNIT_FACTORS = new Map(UNIT_NAMES.flatMap(([ms, names]) => names.map((n) => [n, ms])));
+
 const UNITS = {
   s: 1000,
   sec: 1000,
@@ -18,8 +32,8 @@ const UNITS = {
 };
 
 /**
- * Wandelt Strings wie "24h", "1d 12h", "30m", "90" (Minuten) in Millisekunden um.
- * Gibt null zurueck, wenn nichts erkannt wurde.
+ * Wandelt Strings wie "24h", "1d 12h", "1,5 Stunden", "2 Wochen", "90" (Minuten) in Millisekunden um.
+ * Gibt null zurueck, wenn etwas davon nicht verstanden wurde (statt still eine falsche Dauer zu raten).
  * @param {string|number} input
  * @returns {number|null}
  */
@@ -38,21 +52,17 @@ function parseDuration(input) {
     return minutes > 0 ? minutes * UNITS.m : null;
   }
 
-  const regex = /(\d+(?:\.\d+)?)\s*(w|d|h(?:r)?|m(?:in)?|s(?:ec)?)/g;
-  let match;
   let total = 0;
-  let found = false;
-  while ((match = regex.exec(str)) !== null) {
-    const value = Number.parseFloat(match[1]);
-    const unit = match[2];
-    const factor = UNITS[unit] ?? UNITS[unit[0]];
-    if (factor) {
-      total += value * factor;
-      found = true;
-    }
-  }
-
-  return found && total > 0 ? Math.floor(total) : null;
+  let unknown = false;
+  const rest = str.replace(/(\d+(?:[.,]\d+)?)\s*([a-zäöü]+)\.?/g, (_, value, unit) => {
+    const factor = UNIT_FACTORS.get(unit);
+    if (!factor) unknown = true;
+    else total += Number.parseFloat(value.replace(',', '.')) * factor;
+    return ' ';
+  });
+  // Übrig bleiben dürfen nur Trenner ("1 Tag, 3 Stunden und 5 Minuten")
+  if (unknown || !/^(?:\s|,|\+|und|and|&)*$/.test(rest)) return null;
+  return total > 0 ? Math.floor(total) : null;
 }
 
 /**

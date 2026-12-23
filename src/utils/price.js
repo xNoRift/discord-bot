@@ -25,9 +25,9 @@ function parseNumber(raw, hasSuffix) {
   } else if (dots + commas > 1) {
     norm = s.replace(/[.,]/g, ''); // mehrfach = Tausendertrenner
   } else if (dots + commas === 1) {
-    const [, after] = s.split(/[.,]/);
-    // "2.500" ohne Kürzel = Tausender, "14.2M" / "5,99" = Dezimal
-    norm = after.length === 3 && !hasSuffix ? s.replace(/[.,]/, '') : s.replace(',', '.');
+    const [before, after] = s.split(/[.,]/);
+    // "2.500" ohne Kürzel = Tausender, "14.2M" / "5,99" / "0.125" = Dezimal
+    norm = after.length === 3 && !hasSuffix && Number(before) !== 0 ? s.replace(/[.,]/, '') : s.replace(',', '.');
   } else norm = s;
   const n = Number(norm);
   return Number.isFinite(n) ? n : null;
@@ -52,12 +52,18 @@ function parsePrice(text) {
   return parsePriceParts(text)?.value ?? null;
 }
 
-/** 14200000 -> "14.2M" (bis zu 2 Nachkommastellen) */
-function formatPrice(n) {
-  if (!Number.isFinite(n)) return '?';
+/**
+ * 14200000 -> "14.2M". Kürzel nur, wenn dabei nichts verloren geht: 1797 bleibt "1797" (nicht "1.8k"),
+ * sonst wäre der angezeigte Gesamtpreis falsch.
+ */
+function formatPrice(value) {
+  if (!Number.isFinite(value)) return '?';
+  const n = Math.round(value * 100) / 100;
   const abs = Math.abs(n);
   const [div, suf] = abs >= 1e12 ? [1e12, 'T'] : abs >= 1e9 ? [1e9, 'B'] : abs >= 1e6 ? [1e6, 'M'] : abs >= 1e3 ? [1e3, 'k'] : [1, ''];
-  return `${String(Math.round((n / div) * 100) / 100)}${suf}`;
+  const short = Math.round((n / div) * 100) / 100;
+  if (Math.abs(short * div - n) > 0.004) return String(n);
+  return `${short}${suf}`;
 }
 
 /** Bereinigt { Option: "14.2M Coins" } – jeder nicht-leere Text, nur (falls angegeben) vorhandene Optionen. */
@@ -79,10 +85,9 @@ function parsePrices(raw) {
   try { return sanitizePrices(typeof raw === 'string' ? JSON.parse(raw) : raw); } catch { return {}; }
 }
 
-/** Erste Zahl einer Antwort als Menge ("3", "3x", "3 Stück"); sonst null. */
+/** Erste Zahl einer Antwort als Menge ("3", "3x", "3 Stück", "1.000", "10k"); sonst null. */
 function parseQuantity(text) {
-  const m = String(text ?? '').replace(',', '.').match(/\d+(?:\.\d+)?/);
-  return m ? Number(m[0]) : null;
+  return parsePrice(text);
 }
 
 /**

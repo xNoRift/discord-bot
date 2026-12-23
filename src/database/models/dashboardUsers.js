@@ -73,7 +73,8 @@ function encryptLegacyTokens() {
   const upd = db.prepare('UPDATE dashboard_users SET access_token = ?, refresh_token = ? WHERE user_id = ?');
   let n = 0;
   for (const r of rows) {
-    if (secretBox.isEncrypted(r.access_token) && secretBox.isEncrypted(r.refresh_token)) continue;
+    const done = (t) => t === null || t === '' || secretBox.isEncrypted(t); // gelöschte Tokens (NULL) sind kein Klartext
+    if (done(r.access_token) && done(r.refresh_token)) continue;
     upd.run(secretBox.encrypt(r.access_token), secretBox.encrypt(r.refresh_token), r.user_id);
     n++;
   }
