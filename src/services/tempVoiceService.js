@@ -1,6 +1,7 @@
 'use strict';
 
 const i18n = require('../utils/i18n');
+const { fillTokens } = require('../utils/template');
 
 const {
   ChannelType,
@@ -50,12 +51,13 @@ function trackLeave(channelId, userId) {
 
 function renderName(format, member, guild) {
   return (
-    String(format || '{user} • Voice')
-      .replaceAll('{user}', member.displayName || member.user.username)
-      .replaceAll('{username}', member.user.username)
-      .replaceAll('{display}', member.displayName || member.user.username)
-      .replaceAll('{count}', String(member.guild.memberCount ?? ''))
-      .replaceAll('{server}', guild.name)
+    fillTokens(format || '{user} • Voice', {
+      '{user}': member.displayName || member.user.username,
+      '{username}': member.user.username,
+      '{display}': member.displayName || member.user.username,
+      '{count}': guild.memberCount,
+      '{server}': guild.name,
+    })
       .trim()
       .slice(0, 100) || `${member.user.username} • Voice`
   );
@@ -393,6 +395,7 @@ async function cleanup(client) {
       tempVoice.remove(row.channel_id);
       continue;
     }
+    if (guild.available === false) continue; // gerade nicht erreichbar -> Eintrag behalten
     const channel =
       guild.channels.cache.get(row.channel_id) ??
       (await guild.channels.fetch(row.channel_id).catch(() => null));
@@ -431,9 +434,14 @@ function assertControl(channelId, member) {
 
 async function rename(channel, newName) {
   const name = String(newName || '').trim().slice(0, 100);
-  if (!name) throw new Error('Bitte einen Namen angeben.');
-  await channel.setName(name, 'Temp-Voice: umbenannt');
-  await refreshPanel(channel);
+  if (!name) throw new Error(L('Bitte einen Namen angeben.', 'Please enter a name.'));
+  // Discord erlaubt nur 2 Umbenennungen in 10 Minuten; discord.js wartet dann still. Nach 5 s Bescheid geben statt hängen.
+  const job = channel.setName(name, 'Temp-Voice: umbenannt').then(() => refreshPanel(channel));
+  const waiting = await Promise.race([job.then(() => false), new Promise((r) => { setTimeout(r, 5000, true).unref(); })]);
+  if (waiting) {
+    job.catch((err) => logger.warn(`[tempvoice] Umbenennen: ${err.message}`));
+    return L('⏳ Discord erlaubt nur 2 Umbenennungen in 10 Minuten. Der Name **{name}** wird automatisch übernommen, sobald es wieder geht.', '⏳ Discord only allows 2 renames every 10 minutes. The name **{name}** will be applied automatically as soon as possible.', { name });
+  }
   return L('Kanal heißt jetzt **{name}**.', 'Channel is now called **{name}**.', { name });
 }
 
@@ -446,7 +454,7 @@ async function setLimit(channel, value) {
 
 async function toggleLock(channel, row) {
   const locked = !row.locked;
-  await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { Connect: locked ? false : null });
+  await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { Connect: !locked });
   tempVoice.setFlags(channel.id, { locked });
   await refreshPanel(channel);
   return locked
@@ -456,7 +464,7 @@ async function toggleLock(channel, row) {
 
 async function toggleHide(channel, row) {
   const hidden = !row.hidden;
-  await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { ViewChannel: hidden ? false : null });
+  await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { ViewChannel: !hidden });
   tempVoice.setFlags(channel.id, { hidden });
   await refreshPanel(channel);
   return hidden ? L('🙈 Kanal ist jetzt **versteckt**.', '🙈 Channel is now **hidden**.') : L('👁️ Kanal ist wieder **sichtbar**.', '👁️ Channel is **visible** again.');
@@ -490,6 +498,8 @@ async function blockUser(channel, targetId, row) {
 }
 
 async function unblockUser(channel, targetId) {
+  // Dem Besitzer nicht versehentlich seine Verwaltungs-Rechte wegnehmen
+  if (targetId === tempVoice.get(channel.id)?.owner_id) throw new Error(L('Der Besitzer ist nicht blockiert.', 'The owner is not blocked.'));
   await channel.permissionOverwrites.delete(targetId, 'Temp-Voice: entblockiert').catch(() => null);
   return L('♻️ {user} ist nicht mehr blockiert.', '♻️ {user} is no longer blocked.', { user: `<@${targetId}>` });
 }

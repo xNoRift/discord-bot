@@ -1,6 +1,7 @@
 'use strict';
 
 const i18n = require('../utils/i18n');
+const { fillTokens } = require('../utils/template');
 
 const { EmbedBuilder } = require('discord.js');
 const client = require('../core/client');
@@ -434,12 +435,12 @@ const PLATFORM_META = {
 };
 
 function renderTemplate(tpl, sub, data, mentionText) {
-  return String(tpl)
-    .replaceAll('{name}', data.name || sub.account_label || sub.account)
-    .replaceAll('{url}', data.url)
-    .replaceAll('{title}', data.title || '')
-    .replaceAll('{mention}', mentionText || '')
-    .trim();
+  return fillTokens(tpl, {
+    '{name}': data.name || sub.account_label || sub.account,
+    '{url}': data.url,
+    '{title}': data.title,
+    '{mention}': mentionText,
+  }).trim();
 }
 
 async function announce(sub, data) {

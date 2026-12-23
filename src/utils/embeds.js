@@ -42,6 +42,11 @@ function parseHexColor(input, fallback = null) {
 }
 
 /** Unicode-Emoji oder Server-Emoji (<:name:id>) – alles andere lehnt Discord bei Buttons ab. */
-const validEmoji = (e) => /^(\p{Extended_Pictographic}|<a?:\w+:\d+>)/u.test(String(e || ''));
+const EMOJI_PART = '\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})?';
+const EMOJI_RE = new RegExp(
+  `^(?:<a?:\\w{2,32}:\\d{15,25}>|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|${EMOJI_PART}(?:\\u200D${EMOJI_PART})*[\\u{E0020}-\\u{E007F}]*)$`,
+  'u',
+);
+const validEmoji = (e) => EMOJI_RE.test(String(e || ''));
 
 module.exports = { base, brand, success, error, warning, info, parseHexColor, validEmoji };

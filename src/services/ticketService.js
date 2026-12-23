@@ -29,6 +29,7 @@ const optionEmbeds = require('../utils/optionEmbeds');
 const priceUtil = require('../utils/price');
 const buttonEmojis = require('../utils/buttonEmojis');
 const answerFmt = require('../utils/answers');
+const { fillTokens } = require('../utils/template');
 const config = require('../../config/config');
 const logger = require('../utils/logger');
 const i18n = require('../utils/i18n');
@@ -391,7 +392,7 @@ function readModalAnswers(fields, questions) {
       switch (questionStyle(q)) {
         case 'select': picked = fields.getStringSelectValues(id); answer = picked.join(', '); break;
         case 'radio': answer = fields.getRadioGroup(id) || ''; picked = answer ? [answer] : []; break;
-        case 'checkbox': answer = fields.getCheckbox(id) ? '✅ Ja' : '❌ Nein'; break;
+        case 'checkbox': answer = fields.getCheckbox(id) ? L('✅ Ja', '✅ Yes') : L('❌ Nein', '❌ No'); break;
         case 'user': answer = [...(fields.getSelectedUsers(id)?.values() ?? [])].map((u) => `<@${u.id}>`).join(' '); break;
         case 'role': answer = [...(fields.getSelectedRoles(id)?.values() ?? [])].map((r) => `<@&${r.id}>`).join(' '); break;
         case 'channel': answer = [...(fields.getSelectedChannels(id)?.values() ?? [])].map((c) => `<#${c.id}>`).join(' '); break;
@@ -439,15 +440,16 @@ function buildTicketModal(category, questions) {
 }
 
 function fillPlaceholders(text, { member, guild, ticketNumber, category, prize, price }) {
-  return String(text || '')
-    .replaceAll('{user}', `<@${member.id}>`)
-    .replaceAll('{user.tag}', member.user.tag)
-    .replaceAll('{username}', member.user.username)
-    .replaceAll('{guild}', guild.name)
-    .replaceAll('{category}', category || '')
-    .replaceAll('{prize}', prize || '')
-    .replaceAll('{price}', price || '')
-    .replaceAll('{number}', String(ticketNumber));
+  return fillTokens(text, {
+    '{user}': `<@${member.id}>`,
+    '{user.tag}': member.user.tag,
+    '{username}': member.user.username,
+    '{guild}': guild.name,
+    '{category}': category,
+    '{prize}': prize,
+    '{price}': price,
+    '{number}': ticketNumber,
+  });
 }
 
 function renderWelcome(template, ctx) {
@@ -460,16 +462,17 @@ function renderChannelName(format, { member, number, cat }) {
   const nick = member.nickname || member.user.username;
   const display = member.displayName || member.user.username;
   return (
-    String(format)
-      .replaceAll('{number}', pad)
-      .replaceAll('%CASEID%', pad)
-      .replaceAll('%PREFIX%', cat?.prefix || 'ticket')
-      .replaceAll('{user}', member.user.username)
-      .replaceAll('%USERNAME%', member.user.username)
-      .replaceAll('%USER_ID%', member.id)
-      .replaceAll('%USER_NICK_NAME%', nick)
-      .replaceAll('%DISPLAY_NAME%', display)
-      .replaceAll('{category}', cat?.label || 'ticket')
+    fillTokens(format, {
+      '{number}': pad,
+      '%CASEID%': pad,
+      '%PREFIX%': cat?.prefix || 'ticket',
+      '{user}': member.user.username,
+      '%USERNAME%': member.user.username,
+      '%USER_ID%': member.id,
+      '%USER_NICK_NAME%': nick,
+      '%DISPLAY_NAME%': display,
+      '{category}': cat?.label || 'ticket',
+    })
       .toLowerCase()
       .replace(/[^a-z0-9\-_]/g, '-')
       .replace(/-+/g, '-')
@@ -493,6 +496,21 @@ function renderChannelName(format, { member, number, cat }) {
  * @returns {Promise<{ channel: import('discord.js').TextChannel, ticket: object }>}
  */
 async function createTicket(guild, member, opts = {}) {
+  // Doppelklick: zwischen Limit-Prüfung und Speichern wird auf Discord gewartet – ohne Sperre
+  // entstünden zwei Tickets trotz „max. 1“.
+  const key = `${guild.id}:${member.id}`;
+  if (creating.has(key)) throw new Error(L('Dein Ticket wird gerade erstellt – einen Moment bitte.', 'Your ticket is being created – one moment please.'));
+  creating.add(key);
+  try {
+    return await createTicketInner(guild, member, opts);
+  } finally {
+    creating.delete(key);
+  }
+}
+
+const creating = new Set(); // guildId:userId – Ticket-Erstellung läuft gerade
+
+async function createTicketInner(guild, member, opts) {
   const settings = settingsModel.get(guild.id);
   const tg = i18n.forGuild(guild.id);
   const ov = opts.overrides || {};
@@ -715,6 +733,7 @@ async function claimTicket(channel, member) {
   const tg = i18n.forGuild(channel.guild.id);
   const ticket = ticketsModel.getByChannel(channel.id);
   if (!ticket) throw new Error(tg('tickets.errors.not_a_ticket'));
+  if (ticket.status !== 'open') throw new Error(tg('tickets.errors.already_closed'));
   if (ticket.claimed_by) throw new Error(tg('tickets.errors.already_claimed', { user: ticket.claimed_by }));
 
   const updated = ticketsModel.claim(ticket.id, member.id);
@@ -903,6 +922,14 @@ function transcriptField(ticket) {
 }
 
 /**
+ * Kanal umbenennen, ohne darauf zu warten: Discord erlaubt nur 2 Umbenennungen in 10 Minuten.
+ * Mit await würde das Schließen/Öffnen bis zu 10 Minuten hängen (Nachricht, Log und Transkript kämen erst danach).
+ */
+function renameInBackground(channel, name) {
+  Promise.resolve(channel.setName(name)).catch((err) => logger.warn(`[ticket] Umbenennen in ${name}: ${err.message}`));
+}
+
+/**
  * @param {import('discord.js').TextChannel} channel
  * @param {import('discord.js').GuildMember} member
  * @param {{ answers?: {question:string, answer:string}[] }} [opts]  Antworten des Schließen-Formulars
@@ -911,7 +938,7 @@ async function closeTicket(channel, member, opts = {}) {
   const tg = i18n.forGuild(channel.guild.id);
   const ticket = ticketsModel.getByChannel(channel.id);
   if (!ticket) throw new Error(tg('tickets.errors.not_a_ticket'));
-  if (ticket.status === 'closed') throw new Error(tg('tickets.errors.already_closed'));
+  if (ticket.status !== 'open') throw new Error(tg('tickets.errors.already_closed'));
 
   const updated = ticketsModel.close(ticket.id, member.id);
   ticketsModel.setCloseRequest(ticket.id, null);
@@ -926,9 +953,9 @@ async function closeTicket(channel, member, opts = {}) {
   await channel.permissionOverwrites
     .edit(ticket.opener_id, { SendMessages: false })
     .catch(() => null);
-  await channel
-    .setName(`${ticket.application_id ? 'bewerbung-geschlossen' : 'geschlossen'}-${String(ticket.number).padStart(4, '0')}`)
-    .catch(() => null);
+  const closedName = `${ticket.application_id ? 'bewerbung-geschlossen' : 'geschlossen'}-${String(ticket.number).padStart(4, '0')}`;
+  if (channel.name && channel.name !== closedName) ticketsModel.setOpenName(ticket.id, channel.name);
+  renameInBackground(channel, closedName);
 
   await updateManagementMessage(channel, updated);
   await channel
@@ -992,9 +1019,7 @@ async function reopenTicket(channel, member) {
   await channel.permissionOverwrites
     .edit(ticket.opener_id, { SendMessages: true, ViewChannel: true })
     .catch(() => null);
-  await channel
-    .setName(`${ticket.application_id ? 'bewerbung' : 'ticket'}-${String(ticket.number).padStart(4, '0')}`)
-    .catch(() => null);
+  renameInBackground(channel, ticket.open_name || `${ticket.application_id ? 'bewerbung' : 'ticket'}-${String(ticket.number).padStart(4, '0')}`);
 
   await updateManagementMessage(channel, updated);
   await channel
@@ -1025,6 +1050,15 @@ async function deleteTicket(channel, member) {
   const tg = i18n.forGuild(channel.guild.id);
   const ticket = ticketsModel.getByChannel(channel.id);
   if (!ticket) throw new Error(tg('tickets.errors.not_a_ticket'));
+  const removeChannel = () =>
+    setTimeout(() => {
+      channel.delete('Ticket gelöscht').catch((err) => logger.warn(`[ticket] delete channel: ${err.message}`));
+    }, 5000);
+  // Schon als gelöscht markiert (Doppelklick oder das Löschen des Kanals schlug fehl): nur den Kanal erneut löschen
+  if (ticket.status === 'deleted') {
+    removeChannel();
+    return;
+  }
 
   ticketsModel.markDeleted(ticket.id, member.id);
   // Letzten Stand des Verlaufs sichern, bevor der Kanal verschwindet – und direkt an den Lösch-Log hängen
@@ -1062,9 +1096,41 @@ async function deleteTicket(channel, member) {
     .send({ embeds: [embeds.error(tg('tickets.delete.channel_title'), tg('tickets.delete.channel_desc'))] })
     .catch(() => null);
 
-  setTimeout(() => {
-    channel.delete('Ticket gelöscht').catch((err) => logger.warn(`[ticket] delete channel: ${err.message}`));
-  }, 5000);
+  removeChannel();
+}
+
+/** Ticket-Kanal wurde direkt in Discord gelöscht: Ticket abschließen, sonst zählt es ewig als offen (Limit!). */
+async function handleChannelGone(guild, ticket) {
+  if (!ticket || ticket.status === 'deleted') return;
+  ticketsModel.markDeleted(ticket.id, client.user?.id ?? null);
+  await ticketLog(ticket, {
+    guildId: guild.id,
+    category: 'ticket',
+    type: 'ticket_delete',
+    title: L('🗑️ Ticket-Kanal wurde in Discord gelöscht', '🗑️ Ticket channel was deleted in Discord'),
+    color: config.branding.danger,
+    fields: [
+      { name: 'Ticket', value: `#${ticket.number}`, inline: true },
+      { name: L('Ersteller', 'Creator'), value: `<@${ticket.opener_id}>`, inline: true },
+    ],
+    overrideChannelId: ticketLogOverride(ticket),
+    meta: { ticketId: ticket.id },
+  });
+  if (ticket.is_modmail) await require('./modmailService').notifyStateChange(ticket, 'delete').catch(() => null);
+  const panel = ticket.panel_id ? ticketPanels.getPanel(ticket.panel_id) : null;
+  if (panel && ticketPanels.panelCfg(panel).showLoad) scheduleLoadRefresh(guild, panel.id);
+}
+
+/** Beim Start: Tickets abschließen, deren Kanal gelöscht wurde, während der Bot offline war. */
+async function reconcileChannels(guild) {
+  if (guild.available === false || !guild.channels.cache.size) return 0; // Server gerade nicht erreichbar -> nichts anfassen
+  let n = 0;
+  for (const ticket of ticketsModel.listExisting(guild.id)) {
+    if (guild.channels.cache.has(ticket.channel_id)) continue;
+    ticketsModel.markDeleted(ticket.id, client.user?.id ?? null);
+    n++;
+  }
+  return n;
 }
 
 /* ---------------- Bewertung nach dem Schließen ---------------- */
@@ -1091,13 +1157,20 @@ async function maybeRequestRating(channel, ticket) {
     .catch(() => null);
 }
 
+/** Nur der Ersteller bewertet – sonst könnte sich das Team selbst Sterne geben. Fehlermeldung oder null. */
+function ratingError(ticket, member) {
+  return ticket.opener_id === member.id ? null : L('Nur der Ersteller des Tickets kann den Support bewerten.', 'Only the ticket creator can rate the support.');
+}
+
 /**
  * Verarbeitet eine Bewertung (Button "ticket:rate:<ticketId>:<stars>").
  */
 async function submitRating(guild, ticketId, stars, member, answers = []) {
   const tg = i18n.forGuild(guild.id);
   const ticket = ticketsModel.get(ticketId);
-  if (!ticket) throw new Error(tg('tickets.errors.no_ticket_found'));
+  if (!ticket || ticket.guild_id !== guild.id) throw new Error(tg('tickets.errors.no_ticket_found'));
+  const denied = ratingError(ticket, member);
+  if (denied) throw new Error(denied);
   const panel = ticket.panel_id ? ticketPanels.getPanel(ticket.panel_id) : null;
   const pcfg = ticketPanels.panelCfg(panel);
   const form = (Array.isArray(answers) ? answers : []).filter((a) => a.answer && a.answer.trim());
@@ -1127,7 +1200,7 @@ async function submitRating(guild, ticketId, stars, member, answers = []) {
   // Öffentlicher Kanal: nur Sterne und Kommentare, ohne Namen des Teams
   if (pcfg.ratingPublicChannelId) {
     const publicEmbed = embeds
-      .brand('⭐ Neue Bewertung', `${'⭐'.repeat(stars)} (${stars}/5)`)
+      .brand(L('⭐ Neue Bewertung', '⭐ New rating'), `${'⭐'.repeat(stars)} (${stars}/5)`)
       .addFields(
         ...(pcfg.ratingShow.includes('category') && ticket.category_label ? [{ name: L('Kategorie', 'Category'), value: ticket.category_label, inline: true }] : []),
         ...(pcfg.ratingShow.includes('time') && ticket.created_at
@@ -1195,6 +1268,9 @@ async function autoProcess(ticket, now) {
   const tg = i18n.forGuild(guild.id);
   const last = ticket.last_activity_at || ticket.created_at;
   const idle = now - last;
+  // Für die Team-Automationen zählt auch das Übernehmen selbst – sonst wäre ein altes Ticket
+  // direkt nach dem Übernehmen „inaktiv“ und würde sofort wieder freigegeben.
+  const teamIdle = now - Math.max(last, ticket.claimed_at || 0);
 
   // 1) Ersteller reagiert nach dem Alert nicht -> schließen
   if (a.closeUnresponsive.enabled && ticket.alerted_at && now - ticket.alerted_at >= a.closeUnresponsive.hours * HOUR) {
@@ -1213,7 +1289,7 @@ async function autoProcess(ticket, now) {
       ticketsModel.setTeamAlerted(ticket.id, null);
       return;
     }
-    if (!ticket.team_alerted_at && idle >= h) {
+    if (!ticket.team_alerted_at && teamIdle >= h) {
       await channel
         .send({
           content: `<@${ticket.claimed_by}>`,
@@ -1223,7 +1299,7 @@ async function autoProcess(ticket, now) {
         .catch(() => null);
       ticketsModel.setTeamAlerted(ticket.id, now);
     }
-  } else if (ticket.claimed_by && a.autoUnclaim.enabled && idle >= a.autoUnclaim.hours * HOUR) {
+  } else if (ticket.claimed_by && a.autoUnclaim.enabled && teamIdle >= a.autoUnclaim.hours * HOUR) {
     // 3) Auto-Unclaim (nur wenn kein Team-Alert läuft)
     await unclaimTicket(channel, me);
     return;
@@ -1359,6 +1435,11 @@ module.exports = {
   closeTicket,
   reopenTicket,
   deleteTicket,
+  handleChannelGone,
+  reconcileChannels,
+  ratingError,
+  autoProcess,
+  renderChannelName,
   buildManagementRow,
   buildTicketModal,
   submitRating,

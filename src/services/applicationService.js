@@ -18,6 +18,7 @@ const logService = require('./logService');
 const embeds = require('../utils/embeds');
 const buttonEmojis = require('../utils/buttonEmojis');
 const answerFmt = require('../utils/answers');
+const { fillTokens } = require('../utils/template');
 const { discordTimestamp } = require('../utils/time');
 const config = require('../../config/config');
 const { botCanManageRole } = require('../utils/permissions');
@@ -43,9 +44,7 @@ async function fetchChannel(guild, id) {
 const { parseHexColor: parseColor, validEmoji } = embeds;
 
 function fillTemplate(text, vars) {
-  let out = String(text || '');
-  for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, v ?? '');
-  return out;
+  return fillTokens(text, Object.fromEntries(Object.entries(vars).map(([k, v]) => [`{${k}}`, v ?? ''])));
 }
 
 /** Eigene Gestaltung einer Bewerbung (cfg.embeds[key]) auf ein Embed anwenden; leere Felder = Standard. */
@@ -582,7 +581,7 @@ async function openChat(guild, application, staff) {
   const welcome = new EmbedBuilder()
     .setColor(embedColor)
     .setTitle(`💬 ${L('Bewerbung', 'Application')} #${application.id}${application.type_name ? ` – ${application.type_name}` : ''}`)
-    .setDescription(firstPart ? `${chatText}\n\n**📋 Angaben**\n${firstPart}` : chatText)
+    .setDescription(firstPart ? `${chatText}\n\n**${L('📋 Angaben', '📋 Details')}**\n${firstPart}` : chatText)
     .addFields(
       { name: L('Bewerber', 'Applicant'), value: `<@${member.id}>`, inline: true },
       { name: 'Status', value: statusLabel(application.status), inline: true },

@@ -47,6 +47,11 @@ function resolve(guildId, type, category, overrideChannelId) {
   };
 }
 
+const clip = (v, max) => {
+  const s = String(v ?? '').trim() || '–';
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+
 /** Steht der Auslöser schon irgendwo in den Feldern? Dann nicht doppelt anzeigen. */
 const mentions = (fields, description, id) =>
   (description || '').includes(id) || fields.some((f) => String(f.value).includes(id));
@@ -97,7 +102,10 @@ async function log(opts) {
       .setTimestamp();
     if (group) embed.setAuthor({ name: `${group.emoji} ${logEvents.groupName(group)}${eventLabel ? ' · ' + eventLabel : ''}`.slice(0, 256) });
     if (description) embed.setDescription(String(description).slice(0, 4096));
-    const allFields = [...fields];
+    // Discord lehnt die ganze Nachricht ab, wenn ein Feld leer oder zu lang ist (z. B. viele Gewinner) -> kürzen
+    const allFields = fields
+      .filter(Boolean)
+      .map((f) => ({ ...f, name: clip(f.name, 256), value: clip(f.value, 1024) }));
     if (actorId && !mentions(fields, description, actorId)) {
       allFields.push({ name: L('Ausgelöst von', 'Triggered by'), value: `<@${actorId}>`, inline: true });
     }

@@ -1,6 +1,7 @@
 'use strict';
 
 const { D } = require('../utils/i18n');
+const { fillTokens } = require('../utils/template');
 
 const moduleSettings = require('../database/models/moduleSettings');
 const levels = require('../database/models/levels');
@@ -64,10 +65,11 @@ async function adjustXp(guild, member, mode, amount) {
 
 async function handleLevelUp(guild, member, res, cfg, fallbackChannel) {
   await applyRewards(guild, member, res.level);
-  const text = D(cfg.announceMessage)
-    .replaceAll('{user}', `<@${member.id}>`)
-    .replaceAll('{username}', member.user.username)
-    .replaceAll('{level}', String(res.level));
+  const text = fillTokens(D(cfg.announceMessage), {
+    '{user}': `<@${member.id}>`,
+    '{username}': member.user.username,
+    '{level}': res.level,
+  });
   const channel = (cfg.announceChannelId && guild.channels.cache.get(cfg.announceChannelId)) || fallbackChannel;
   if (channel?.isTextBased?.()) {
     await channel.send({ content: text, allowedMentions: { users: [member.id] } }).catch(() => null);

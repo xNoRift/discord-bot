@@ -1,6 +1,7 @@
 'use strict';
 
 const { EmbedBuilder } = require('discord.js');
+const { fillTokens } = require('./template');
 
 /**
  * Eigene Embeds pro Antwortmöglichkeit (Ticket-Formular „Auswahl/Radio“, Bewerbungs-Frage „Auswahl“).
@@ -45,9 +46,7 @@ function parse(raw) {
 }
 
 function fill(text, vars) {
-  let out = String(text || '');
-  for (const [k, v] of Object.entries(vars || {})) out = out.replaceAll(`{${k}}`, v ?? '');
-  return out;
+  return fillTokens(text, Object.fromEntries(Object.entries(vars || {}).map(([k, v]) => [`{${k}}`, v ?? ''])));
 }
 
 /** Baut das Embed einer gewählten Option (oder null, wenn für sie nichts hinterlegt ist). */

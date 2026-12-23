@@ -77,7 +77,7 @@ module.exports = {
               new ActionRowBuilder().addComponents(
                 new TextInputBuilder()
                   .setCustomId('name')
-                  .setLabel('Neuer Kanalname')
+                  .setLabel(L('Neuer Kanalname', 'New channel name'))
                   .setStyle(TextInputStyle.Short)
                   .setMaxLength(100)
                   .setRequired(true),

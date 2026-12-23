@@ -7,6 +7,7 @@ const config = require('../../config/config');
 const logger = require('../utils/logger');
 const { parseHexColor } = require('../utils/embeds');
 const { D } = require('../utils/i18n');
+const { fillTokens } = require('../utils/template');
 
 /**
  * Willkommens-/Abschieds-System: postet beim Beitritt/Verlassen eine Nachricht
@@ -20,17 +21,17 @@ const { D } = require('../utils/i18n');
  */
 function render(template, member, guild) {
   const count = guild.memberCount ?? guild.members?.cache?.size ?? 0;
-  return String(template || '')
-    .replaceAll('{user}', `<@${member.id}>`)
-    .replaceAll('{mention}', `<@${member.id}>`)
-    .replaceAll('{user.tag}', member.user.tag)
-    .replaceAll('{username}', member.user.username)
-    .replaceAll('{server}', guild.name)
-    .replaceAll('{guild}', guild.name)
-    .replaceAll('{membercount}', String(count))
-    .replaceAll('{memberCount}', String(count))
-    .replaceAll('{count}', String(count))
-    .slice(0, 4000);
+  return fillTokens(template, {
+    '{user}': `<@${member.id}>`,
+    '{mention}': `<@${member.id}>`,
+    '{user.tag}': member.user.tag,
+    '{username}': member.user.username,
+    '{server}': guild.name,
+    '{guild}': guild.name,
+    '{membercount}': count,
+    '{memberCount}': count,
+    '{count}': count,
+  }).slice(0, 4000);
 }
 
 function canPost(channel, me) {
@@ -66,7 +67,7 @@ async function post(guild, channelId, { asEmbed, color, text, member, ping, desi
   }
 
   return channel
-    .send({ content: text, allowedMentions: { users: ping ? [member.id] : [] } })
+    .send({ content: text.slice(0, 2000) || '​', allowedMentions: { users: ping ? [member.id] : [] } })
     .catch((err) => logger.warn(`[welcome] send: ${err.message}`));
 }
 

@@ -3,6 +3,7 @@
 const { MessageFlags } = require('discord.js');
 const embeds = require('../../utils/embeds');
 const i18n = require('../../utils/i18n');
+const { L } = i18n;
 const ticketService = require('../../services/ticketService');
 const ticketPanels = require('../../database/models/ticketPanels');
 const ticketsModel = require('../../database/models/tickets');
@@ -18,10 +19,13 @@ module.exports = {
     const [, , ticketId, stars] = interaction.customId.split(':');
     const ticket = ticketsModel.get(Number.parseInt(ticketId, 10));
 
+    const denied = ticket ? ticketService.ratingError(ticket, interaction.member) : null;
+    if (denied) return interaction.reply({ embeds: [embeds.error(undefined, denied)], flags: MessageFlags.Ephemeral });
+
     const questions = ticket?.category_id ? ticketPanels.listQuestions(ticket.category_id, 'rating') : [];
     if (questions.length) {
       return interaction.showModal(
-        ticketService.buildQuestionsModal(`ticket:rateform:${ticketId}:${stars}`, 'Deine Bewertung', questions),
+        ticketService.buildQuestionsModal(`ticket:rateform:${ticketId}:${stars}`, L('Deine Bewertung', 'Your rating'), questions),
       );
     }
 
