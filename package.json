@@ -13,7 +13,8 @@
     "dashboard": "node dashboard/server.js",
     "deploy": "node src/deploy-commands.js",
     "deploy:global": "node src/deploy-commands.js --global",
-    "update": "git pull && npm ci && pm2 restart norift"
+    "update": "git pull && npm ci && pm2 restart norift",
+    "test": "node --test --test-force-exit test/*.test.js"
   },
   "keywords": [
     "discord",
