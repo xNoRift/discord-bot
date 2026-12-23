@@ -75,7 +75,7 @@ async function grantGiveawayRole(guild, userId, options = {}) {
     settings.giveaway_winner_role_duration_ms ||
     24 * 60 * 60 * 1000;
 
-  if (!roleId) return { ok: false, reason: 'Keine Giveaway-Gewinnerrolle konfiguriert.' };
+  if (!roleId) return { ok: false, reason: L('Keine Giveaway-Gewinnerrolle konfiguriert.', 'No giveaway winner role configured.') };
 
   const role = guild.roles.cache.get(roleId) ?? (await guild.roles.fetch(roleId).catch(() => null));
   if (!role) return { ok: false, reason: L('Die konfigurierte Gewinnerrolle existiert nicht mehr.', 'The configured winner role no longer exists.') };
@@ -137,13 +137,13 @@ async function grantGiveawayRole(guild, userId, options = {}) {
     guildId: guild.id,
     category: 'giveaway',
     type: 'giveaway_role_granted',
-    title: '🎉 Gewinnerrolle vergeben',
+    title: L('🎉 Gewinnerrolle vergeben', '🎉 Winner role given'),
     color: require('../../config/config').branding.success,
     fields: [
       { name: L('Nutzer', 'User'), value: `<@${userId}>`, inline: true },
       { name: L('Rolle', 'Role'), value: `<@&${roleId}>`, inline: true },
       { name: L('Dauer', 'Duration'), value: formatDuration(durationMs), inline: true },
-      { name: 'Entfernt am', value: discordTimestamp(expiresAt, 'F'), inline: false },
+      { name: L('Entfernt am', 'Removed on'), value: discordTimestamp(expiresAt, 'F'), inline: false },
     ],
     targetId: userId,
     meta: { roleId, expiresAt, giveawayId: options.giveawayId ?? null, extended },
@@ -156,7 +156,35 @@ async function grantGiveawayRole(guild, userId, options = {}) {
  * Entfernt eine abgelaufene temporaere Rolle (sofern zulaessig).
  * @param {number} id  temporary_roles.id
  */
+const removing = new Set(); // laufende Entfernungen
+const RETRY_MS = 10 * 60 * 1000;
+const GIVE_UP_MS = 24 * 60 * 60 * 1000;
+
 async function removeExpired(id) {
+  if (removing.has(id)) return;
+  removing.add(id);
+  try {
+    await removeExpiredInner(id);
+  } finally {
+    removing.delete(id);
+  }
+}
+
+/** Entfernen ging gerade nicht (Discord-Fehler, fehlendes Recht): später erneut, nach 24 Std. aufgeben. */
+function retryLater(row, why) {
+  if (Date.now() - row.expires_at > GIVE_UP_MS) {
+    logger.warn(`[tempRole] #${row.id} aufgegeben: ${why}`);
+    tempRoles.markRemoved(row.id);
+    return;
+  }
+  logger.warn(`[tempRole] #${row.id} nicht entfernt (${why}) – neuer Versuch in 10 Min.`);
+  timers.set(
+    row.id,
+    setTimeout(() => removeExpired(row.id).catch((err) => logger.error(`[tempRole] Entfernen von #${row.id} fehlgeschlagen:`, err.message)), RETRY_MS),
+  );
+}
+
+async function removeExpiredInner(id) {
   clearTimer(id);
   const row = tempRoles.get(id);
   if (!row || row.removed) return;
@@ -174,12 +202,13 @@ async function removeExpired(id) {
     return;
   }
 
+  if (guild.available === false) return retryLater(row, 'Server nicht erreichbar');
+
   // Existiert noch ein anderer aktiver Eintrag fuer dieselbe Rolle? Dann Rolle behalten.
   const keepRole = tempRoles.otherActiveExists(id, row.guild_id, row.user_id, row.role_id);
 
-  tempRoles.markRemoved(id);
-
   if (keepRole) {
+    tempRoles.markRemoved(id);
     logger.info(
       `[tempRole] #${id} abgelaufen, Rolle bleibt (weiterer aktiver Eintrag vorhanden).`,
     );
@@ -187,18 +216,27 @@ async function removeExpired(id) {
   }
 
   const role = guild.roles.cache.get(row.role_id) ?? (await guild.roles.fetch(row.role_id).catch(() => null));
-  const member = await guild.members.fetch(row.user_id).catch(() => null);
+  let member = null;
+  try {
+    member = await guild.members.fetch(row.user_id);
+  } catch (err) {
+    // 10007/10013 = nicht (mehr) auf dem Server -> nichts zu entfernen; alles andere ist vorübergehend
+    if (err.code !== 10007 && err.code !== 10013) return retryLater(row, err.message);
+  }
 
-  if (role && member && member.roles.cache.has(role.id)) {
+  const hadRole = Boolean(role && member?.roles.cache.has(role.id));
+  if (hadRole) {
     const can = botCanManageRole(guild, role);
-    if (can.ok) {
-      await member.roles.remove(role, 'Giveaway-Gewinnerrolle abgelaufen').catch((err) =>
-        logger.warn(`[tempRole] roles.remove fehlgeschlagen: ${err.message}`),
-      );
-    } else {
-      logger.warn(`[tempRole] Rolle #${id} kann nicht entfernt werden: ${can.reason}`);
+    if (!can.ok) return retryLater(row, can.reason);
+    try {
+      await member.roles.remove(role, 'Giveaway-Gewinnerrolle abgelaufen');
+    } catch (err) {
+      return retryLater(row, err.message);
     }
   }
+  // Erst jetzt abhaken – sonst behielte der Nutzer die Rolle bei einem Fehler für immer
+  tempRoles.markRemoved(id);
+  if (!hadRole) return; // Rolle wurde schon von Hand entfernt oder das Mitglied ist weg
 
   if (member) {
     await member
@@ -217,7 +255,7 @@ async function removeExpired(id) {
     guildId: row.guild_id,
     category: 'giveaway',
     type: 'giveaway_role_removed',
-    title: '⏰ Gewinnerrolle entfernt',
+    title: L('⏰ Gewinnerrolle entfernt', '⏰ Winner role removed'),
     color: require('../../config/config').branding.warning,
     fields: [
       { name: L('Nutzer', 'User'), value: `<@${row.user_id}>`, inline: true },

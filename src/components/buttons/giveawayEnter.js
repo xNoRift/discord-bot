@@ -42,6 +42,6 @@ module.exports = {
       });
     }
 
-    await giveawayService.refreshGiveawayMessage(giveawayId).catch(() => null);
+    giveawayService.scheduleRefresh(giveawayId);
   },
 };

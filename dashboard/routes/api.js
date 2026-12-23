@@ -1512,6 +1512,9 @@ router.post(
     if (!b.prize || !durationMs) {
       return res.status(400).json({ error: 'Preis und eine gültige Dauer sind erforderlich.' });
     }
+    if (typeof b.winnerRoleDuration === 'string' && b.winnerRoleDuration.trim() && !parseDuration(b.winnerRoleDuration)) {
+      return res.status(400).json({ error: 'Dauer der Gewinnerrolle nicht verstanden (z. B. „24h“ oder „7 Tage“).' });
+    }
     const bypass = config.isOwner(req.session.user.id);
     const giveaway = await giveawayService.createGiveaway(req.guild, {
       prize: String(b.prize).slice(0, 200),
@@ -1551,9 +1554,14 @@ router.patch(
     if (bypass && req.body.hostId !== undefined) patch.host_id = req.body.hostId || null;
     if (req.body.addTime) {
       const add = parseDuration(req.body.addTime);
-      if (add) patch.ends_at = g.ends_at + add;
+      if (!add) return res.status(400).json({ error: 'Dauer nicht verstanden (z. B. „2h“ oder „1 Tag“).' });
+      patch.ends_at = g.ends_at + add;
     }
-    if (req.body.endsAt) patch.ends_at = num(req.body.endsAt);
+    if (req.body.endsAt) {
+      patch.ends_at = num(req.body.endsAt);
+      if (!patch.ends_at) return res.status(400).json({ error: 'Ungültiges Enddatum.' });
+    }
+    if (patch.ends_at > Date.now() + 5 * 365 * 86_400_000) return res.status(400).json({ error: 'Das Ende liegt zu weit in der Zukunft (höchstens 5 Jahre).' });
 
     const updated = giveawaysModel.update(g.id, patch);
     if (updated.ended) {

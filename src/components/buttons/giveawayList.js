@@ -32,7 +32,7 @@ module.exports = {
 
     const embed = new EmbedBuilder()
       .setColor(config.branding.color)
-      .setTitle(`👥 Teilnehmer – ${giveaway.prize}`)
+      .setTitle(`👥 ${L('Teilnehmer', 'Entrants')} – ${giveaway.prize}`)
       .setDescription(
         count
           ? shown.map((id) => `<@${id}>`).join(', ') + (more > 0 ? '\n' + L('… und {n} weitere', '… and {n} more', { n: more }) : '')
@@ -42,7 +42,7 @@ module.exports = {
         { name: L('Teilnehmer', 'Entrants'), value: String(count), inline: true },
         { name: L('Gewinner', 'Winners'), value: String(giveaway.winner_count), inline: true },
         {
-          name: 'Deine Gewinnchance',
+          name: L('Deine Gewinnchance', 'Your chance to win'),
           value: isIn ? `${chance.toFixed(1).replace(/\.0$/, '')} %` : L('Du nimmst noch nicht teil', 'You haven\'t entered yet'),
           inline: true,
         },

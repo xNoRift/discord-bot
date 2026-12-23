@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const i18n = require('../utils/i18n');
 
 const {
@@ -19,7 +20,7 @@ const config = require('../../config/config');
 const buttonEmojis = require('../utils/buttonEmojis');
 const logger = require('../utils/logger');
 const { formatDuration, discordTimestamp } = require('../utils/time');
-const { L } = require('../utils/i18n');
+const { L, D } = require('../utils/i18n');
 
 /**
  * Giveaway-Logik: Erstellen, Anzeige aktualisieren, Beenden, Neu-Auslosen.
@@ -27,6 +28,8 @@ const { L } = require('../utils/i18n');
 
 const timers = new Map(); // giveawayId -> Timeout
 const MAX_TIMEOUT = 2_147_483_000;
+const MAX_DURATION_MS = 5 * 365 * 24 * 60 * 60 * 1000;
+const ending = new Map(); // giveawayId -> Promise (Auslosung läuft gerade)
 
 function clearGiveawayTimer(id) {
   const t = timers.get(id);
@@ -55,6 +58,17 @@ function scheduleEnd(giveaway) {
   timers.set(giveaway.id, t);
 }
 
+/** "<@1>, <@2> … +3" – so viele Gewinner, wie in `max` Zeichen passen. */
+function winnerList(ids, sep = ', ', max = 1000) {
+  let out = '';
+  for (let i = 0; i < ids.length; i++) {
+    const next = `${out ? out + sep : ''}<@${ids[i]}>`;
+    if (next.length > max) return `${out} … +${ids.length - i}`;
+    out = next;
+  }
+  return out;
+}
+
 /* ---------------- Nachrichten-Aufbau ---------------- */
 
 /** Fußzeile „3 Teilnahmen • Giveaway-ID 7“ */
@@ -73,8 +87,8 @@ function buildActiveMessage(giveaway, entryCount) {
       ...(giveaway.required_role_id ? [{ name: L('🔑 Teilnahme nur mit', '🔑 Required role'), value: `<@&${giveaway.required_role_id}>`, inline: true }] : []),
       ...(giveaway.winner_role_id
         ? [{
-            name: '🎖️ Gewinnerrolle',
-            value: `<@&${giveaway.winner_role_id}> für ${formatDuration(
+            name: L('🎖️ Gewinnerrolle', '🎖️ Winner role'),
+            value: `<@&${giveaway.winner_role_id}> ${L('für', 'for')} ${formatDuration(
               giveaway.winner_role_duration_ms || settingsModel.get(giveaway.guild_id).giveaway_winner_role_duration_ms,
             )}`,
             inline: true,
@@ -103,12 +117,12 @@ function buildActiveMessage(giveaway, entryCount) {
 function buildEndedMessage(giveaway, winnerIds, entryCount) {
   const embed = new EmbedBuilder()
     .setColor(winnerIds.length ? config.branding.success : config.branding.danger)
-    .setTitle('🎉 Giveaway beendet')
+    .setTitle(L('🎉 Giveaway beendet', '🎉 Giveaway ended'))
     .setDescription([`### ${giveaway.prize}`, giveaway.description || ''].filter(Boolean).join('\n'))
     .addFields(
       {
         name: L('🏆 Gewinner', '🏆 Winners'),
-        value: winnerIds.length ? winnerIds.map((id) => `<@${id}>`).join('\n').slice(0, 1024) : L('Keine gültigen Teilnahmen – kein Gewinner.', 'No valid entries – no winner.'),
+        value: winnerIds.length ? winnerList(winnerIds, '\n') : L('Keine gültigen Teilnahmen – kein Gewinner.', 'No valid entries – no winner.'),
       },
       { name: L('⏰ Beendet', '⏰ Ended'), value: discordTimestamp(Date.now(), 'f'), inline: true },
       ...(giveaway.host_id ? [{ name: L('👤 Veranstalter', '👤 Host'), value: `<@${giveaway.host_id}>`, inline: true }] : []),
@@ -156,14 +170,30 @@ async function refreshGiveawayMessage(giveawayId) {
   if (!giveaway || giveaway.ended) return;
   const found = await fetchGiveawayMessage(giveaway);
   if (!found || !found.message) return;
-  const count = giveaways.countEntries(giveawayId);
-  await found.message.edit(buildActiveMessage(giveaway, count)).catch(() => null);
+  // Während des Ladens könnte es beendet worden sein – dann nicht wieder als „aktiv“ überschreiben
+  const current = giveaways.get(giveawayId);
+  if (!current || current.ended || ending.has(giveawayId)) return;
+  await found.message.edit(buildActiveMessage(current, giveaways.countEntries(giveawayId))).catch(() => null);
+}
+
+const refreshTimers = new Map(); // giveawayId -> Timeout
+
+/** Teilnehmerzahl gebündelt aktualisieren: bei vielen Klicks höchstens eine Bearbeitung alle 3 Sekunden (Rate-Limit). */
+function scheduleRefresh(giveawayId) {
+  if (refreshTimers.has(giveawayId)) return;
+  refreshTimers.set(
+    giveawayId,
+    setTimeout(() => {
+      refreshTimers.delete(giveawayId);
+      refreshGiveawayMessage(giveawayId).catch(() => null);
+    }, 3000),
+  );
 }
 
 /** Wie refreshGiveawayMessage(), aber fuer bereits beendete Giveaways (z. B. nach einer nachtraeglichen Besitzer-Bearbeitung). */
 async function refreshEndedMessage(giveawayId) {
   const giveaway = giveaways.get(giveawayId);
-  if (!giveaway || !giveaway.ended) return;
+  if (!giveaway || !giveaway.ended || giveaway.cancelled) return;
   const found = await fetchGiveawayMessage(giveaway);
   if (!found || !found.message) return;
   const winnerIds = JSON.parse(giveaway.winners_json || '[]');
@@ -194,17 +224,18 @@ async function createGiveaway(guild, data) {
     throw new Error(L('Das Giveaway-Modul ist auf diesem Server deaktiviert.', 'The giveaway module is disabled on this server.'));
   }
   const channelId = data.channelId || settings.giveaway_channel_id;
-  if (!channelId) throw new Error('Kein Giveaway-Kanal angegeben oder konfiguriert.');
+  if (!channelId) throw new Error(L('Kein Giveaway-Kanal angegeben oder konfiguriert.', 'No giveaway channel given or configured.'));
 
   const channel =
     guild.channels.cache.get(channelId) ?? (await guild.channels.fetch(channelId).catch(() => null));
-  if (!channel || !channel.isTextBased()) throw new Error('Giveaway-Kanal nicht gefunden oder kein Textkanal.');
+  if (!channel || !channel.isTextBased()) throw new Error(L('Giveaway-Kanal nicht gefunden oder kein Textkanal.', 'Giveaway channel not found or not a text channel.'));
 
   const durationMs = Number(data.durationMs);
   const minDurationMs = data.bypass ? 1000 : 10_000;
   if (!Number.isFinite(durationMs) || durationMs < minDurationMs) {
     throw new Error(L('Ungültige Dauer (mindestens {s} Sekunden).', 'Invalid duration (at least {s} seconds).', { s: minDurationMs / 1000 }));
   }
+  if (durationMs > MAX_DURATION_MS) throw new Error(L('Die Dauer ist zu lang (höchstens 5 Jahre).', 'The duration is too long (at most 5 years).'));
   const winnerCount = Math.max(1, Number.parseInt(data.winnerCount ?? 1, 10) || 1);
 
   const useWinnerRole = data.useWinnerRole ?? true;
@@ -227,7 +258,14 @@ async function createGiveaway(guild, data) {
     winnerRoleDurationMs: winnerRoleId ? winnerRoleDurationMs : null,
   });
 
-  const message = await channel.send(buildActiveMessage(giveaway, 0));
+  let message;
+  try {
+    message = await channel.send(buildActiveMessage(giveaway, 0));
+  } catch (err) {
+    // Sonst bliebe ein unsichtbares Giveaway aktiv, das später „kein Gewinner“ meldet
+    giveaways.markCancelled(giveaway.id);
+    throw err;
+  }
   giveaways.setMessageId(giveaway.id, message.id);
   giveaway = giveaways.get(giveaway.id);
 
@@ -237,7 +275,7 @@ async function createGiveaway(guild, data) {
     guildId: guild.id,
     category: 'giveaway',
     type: 'giveaway_create',
-    title: '🎉 Giveaway erstellt',
+    title: L('🎉 Giveaway erstellt', '🎉 Giveaway created'),
     color: config.branding.color,
     fields: [
       { name: L('Preis', 'Prize'), value: giveaway.prize, inline: true },
@@ -266,23 +304,29 @@ async function pickEligibleWinners(giveaway, { count, excludeIds = [] } = {}) {
     .getEntries(giveaway.id)
     .filter((id) => !excludeIds.includes(id));
 
-  // Bei Rollen-Voraussetzung: Mitglieder pruefen.
-  let pool = entryIds;
-  if (giveaway.required_role_id) {
-    pool = [];
-    for (const id of entryIds) {
-      const member = await guild.members.fetch(id).catch(() => null);
-      if (member && member.roles.cache.has(giveaway.required_role_id)) pool.push(id);
-    }
+  // Fisher-Yates Shuffle (erst mischen, dann prüfen – so müssen nur wenige Mitglieder geladen werden)
+  for (let i = entryIds.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [entryIds[i], entryIds[j]] = [entryIds[j], entryIds[i]];
   }
 
-  // Fisher-Yates Shuffle
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
+  const winners = [];
+  for (const id of entryIds) {
+    if (winners.length >= count) break;
+    if (await isEligible(guild, id, giveaway.required_role_id)) winners.push(id);
   }
+  return winners;
+}
 
-  return pool.slice(0, Math.max(0, count));
+/** Noch auf dem Server – und hat (falls verlangt) die Teilnahme-Rolle? */
+async function isEligible(guild, userId, requiredRoleId) {
+  try {
+    const member = await guild.members.fetch(userId);
+    return !requiredRoleId || member.roles.cache.has(requiredRoleId);
+  } catch (err) {
+    if (err.code === 10007 || err.code === 10013) return false; // Mitglied/Nutzer unbekannt = weg
+    return !requiredRoleId; // Discord-Störung: ohne Rollen-Vorgabe nicht zu Unrecht ausschließen
+  }
 }
 
 async function assignWinnerRoles(giveaway, winnerIds) {
@@ -307,7 +351,7 @@ async function assignWinnerRoles(giveaway, winnerIds) {
         color: config.branding.danger,
         fields: [
           { name: L('Nutzer', 'User'), value: `<@${userId}>`, inline: true },
-          { name: L('Grund', 'Reason'), value: res.reason || 'unbekannt', inline: false },
+          { name: L('Grund', 'Reason'), value: res.reason || L('unbekannt', 'unknown'), inline: false },
         ],
       });
     }
@@ -330,7 +374,7 @@ async function announceWinners(giveaway, winnerIds) {
             buttonConfigs.slice(0, 5).map((b) =>
               new ButtonBuilder()
                 .setCustomId(`giveaway:ticket:${giveaway.id}:${b.id}`)
-                .setLabel((b.label || 'Ticket erstellen').slice(0, 80))
+                .setLabel((D(b.label) || L('Ticket erstellen', 'Create ticket')).slice(0, 80))
                 .setEmoji(b.emoji || '🎫')
                 .setStyle(ButtonStyle.Primary),
             ),
@@ -340,13 +384,13 @@ async function announceWinners(giveaway, winnerIds) {
 
     await found.channel
       .send({
-        content: L('🎉 Glückwunsch {winners}! Ihr habt **{prize}** gewonnen!', '🎉 Congratulations {winners}! You won **{prize}**!', { winners: winnerIds.map((id) => `<@${id}>`).join(', '), prize: giveaway.prize }),
+        content: L('🎉 Glückwunsch {winners}! Ihr habt **{prize}** gewonnen!', '🎉 Congratulations {winners}! You won **{prize}**!', { winners: winnerList(winnerIds, ', ', 1500), prize: giveaway.prize }),
         embeds: [
           embeds.success(
             L('🏆 Giveaway Gewinner', '🏆 Giveaway winners'),
             [
               `**${L('Preis', 'Prize')}:** ${giveaway.prize}`,
-              `**${L('Gewinner', 'Winners')}:** ${winnerIds.map((id) => `<@${id}>`).join(', ')}`,
+              `**${L('Gewinner', 'Winners')}:** ${winnerList(winnerIds, ', ', 2500)}`,
               link ? `[${L('Zum Giveaway', 'Go to giveaway')}](${link})` : '',
               components.length ? L('\nErstellt euch über den Button unten ein Ticket, um euren Preis abzuholen.', '\nCreate a ticket with the button below to claim your prize.') : '',
             ]
@@ -378,13 +422,29 @@ async function announceWinners(giveaway, winnerIds) {
  * @param {string} [opts.actorId]
  * @param {string} [opts.reason] 'time' | 'manual'
  */
-async function endGiveaway(giveawayId, opts = {}) {
+function endGiveaway(giveawayId, opts = {}) {
+  // Timer, Sweep und „Beenden“ im Dashboard können sich überschneiden – immer nur eine Auslosung
+  if (!ending.has(giveawayId)) {
+    ending.set(giveawayId, endGiveawayInner(giveawayId, opts).finally(() => ending.delete(giveawayId)));
+  }
+  return ending.get(giveawayId);
+}
+
+async function endGiveawayInner(giveawayId, opts) {
   clearGiveawayTimer(giveawayId);
   const giveaway = giveaways.get(giveawayId);
   if (!giveaway) throw new Error(L('Giveaway nicht gefunden.', 'Giveaway not found.'));
   if (giveaway.ended) return giveaway;
 
+  if (client.guilds.cache.get(giveaway.guild_id)?.available === false) {
+    // Discord-Ausfall: nicht „kein Gewinner“ melden – der Sweep versucht es jede Minute erneut
+    if (opts.reason === 'manual') throw new Error(L('Der Server ist gerade nicht erreichbar. Bitte später erneut versuchen.', 'The server is currently unavailable. Please try again later.'));
+    return giveaway;
+  }
+
   const winnerIds = await pickEligibleWinners(giveaway, { count: giveaway.winner_count });
+  const fresh = giveaways.get(giveawayId);
+  if (fresh.ended) return fresh; // währenddessen abgebrochen
   const entryCount = giveaways.countEntries(giveawayId);
 
   giveaways.markEnded(giveawayId, winnerIds);
@@ -404,17 +464,17 @@ async function endGiveaway(giveawayId, opts = {}) {
     guildId: giveaway.guild_id,
     category: 'giveaway',
     type: 'giveaway_end',
-    title: '🎉 Giveaway beendet',
+    title: L('🎉 Giveaway beendet', '🎉 Giveaway ended'),
     color: config.branding.color,
     fields: [
       { name: L('Preis', 'Prize'), value: giveaway.prize, inline: true },
       { name: L('Teilnahmen', 'Entries'), value: String(entryCount), inline: true },
       {
         name: L('Gewinner', 'Winners'),
-        value: winnerIds.length ? winnerIds.map((id) => `<@${id}>`).join(', ') : L('keine', 'none'),
+        value: winnerIds.length ? winnerList(winnerIds) : L('keine', 'none'),
         inline: false,
       },
-      { name: L('Ausgelöst durch', 'Triggered by'), value: opts.actorId ? `<@${opts.actorId}>` : 'Zeitablauf', inline: true },
+      { name: L('Ausgelöst durch', 'Triggered by'), value: opts.actorId ? `<@${opts.actorId}>` : L('Zeitablauf', 'time expired'), inline: true },
     ],
     actorId: opts.actorId,
     meta: { giveawayId, winnerIds },
@@ -429,7 +489,7 @@ async function endGiveaway(giveawayId, opts = {}) {
       color: config.branding.success,
       fields: [
         { name: L('Preis', 'Prize'), value: giveaway.prize, inline: true },
-        { name: L('Gewinner', 'Winners'), value: winnerIds.map((id) => `<@${id}>`).join(', '), inline: false },
+        { name: L('Gewinner', 'Winners'), value: winnerList(winnerIds), inline: false },
       ],
       meta: { giveawayId, winnerIds },
     });
@@ -450,14 +510,15 @@ async function endGiveaway(giveawayId, opts = {}) {
 async function rerollGiveaway(giveawayId, opts = {}) {
   const giveaway = giveaways.get(giveawayId);
   if (!giveaway) throw new Error(L('Giveaway nicht gefunden.', 'Giveaway not found.'));
-  if (!giveaway.ended) throw new Error('Das Giveaway läuft noch. Beende es zuerst.');
+  if (giveaway.cancelled) throw new Error(L('Abgebrochene Giveaways können nicht neu ausgelost werden.', 'Cancelled giveaways cannot be rerolled.'));
+  if (!giveaway.ended) throw new Error(L('Das Giveaway läuft noch. Beende es zuerst.', 'The giveaway is still running. End it first.'));
 
   const previousWinners = JSON.parse(giveaway.winners_json || '[]');
   const count = opts.count ?? giveaway.winner_count;
   const exclude = [...new Set([...(opts.keepPrevious ? [] : previousWinners), ...previousWinners, ...(opts.excludeIds ?? [])])];
 
   const newWinners = await pickEligibleWinners(giveaway, { count, excludeIds: exclude });
-  if (!newWinners.length) throw new Error('Keine weiteren gültigen Teilnehmer für einen Reroll gefunden.');
+  if (!newWinners.length) throw new Error(L('Keine weiteren gültigen Teilnehmer für einen Reroll gefunden.', 'No further valid entrants found for a reroll.'));
 
   const finalWinners = opts.keepPrevious ? [...previousWinners, ...newWinners] : newWinners;
   giveaways.setWinners(giveawayId, finalWinners);
@@ -474,9 +535,9 @@ async function rerollGiveaway(giveawayId, opts = {}) {
   if (found?.channel) {
     await found.channel
       .send({
-        content: `🔁 Neuauslosung! Neue${newWinners.length === 1 ? 'r' : ''} Gewinner für **${giveaway.prize}**: ${newWinners
-          .map((id) => `<@${id}>`)
-          .join(', ')}`,
+        content: `${newWinners.length === 1
+          ? L('🔁 Neuauslosung! Neuer Gewinner für **{prize}**:', '🔁 Reroll! New winner for **{prize}**:', { prize: giveaway.prize })
+          : L('🔁 Neuauslosung! Neue Gewinner für **{prize}**:', '🔁 Reroll! New winners for **{prize}**:', { prize: giveaway.prize })} ${winnerList(newWinners, ', ', 1500)}`,
       })
       .catch(() => null);
   }
@@ -487,11 +548,11 @@ async function rerollGiveaway(giveawayId, opts = {}) {
     guildId: giveaway.guild_id,
     category: 'giveaway',
     type: 'giveaway_reroll',
-    title: '🔁 Giveaway neu ausgelost',
+    title: L('🔁 Giveaway neu ausgelost', '🔁 Giveaway rerolled'),
     color: config.branding.warning,
     fields: [
       { name: L('Preis', 'Prize'), value: giveaway.prize, inline: true },
-      { name: L('Neue Gewinner', 'New winners'), value: newWinners.map((id) => `<@${id}>`).join(', '), inline: false },
+      { name: L('Neue Gewinner', 'New winners'), value: winnerList(newWinners), inline: false },
     ],
     actorId: opts.actorId,
     meta: { giveawayId, newWinners },
@@ -501,9 +562,10 @@ async function rerollGiveaway(giveawayId, opts = {}) {
 }
 
 async function cancelGiveaway(giveawayId, opts = {}) {
-  clearGiveawayTimer(giveawayId);
   const giveaway = giveaways.get(giveawayId);
   if (!giveaway) throw new Error(L('Giveaway nicht gefunden.', 'Giveaway not found.'));
+  if (giveaway.ended) throw new Error(L('Dieses Giveaway ist bereits beendet.', 'This giveaway has already ended.'));
+  clearGiveawayTimer(giveawayId);
   giveaways.markCancelled(giveawayId);
 
   const found = await fetchGiveawayMessage(giveaway);
@@ -520,7 +582,7 @@ async function cancelGiveaway(giveawayId, opts = {}) {
     guildId: giveaway.guild_id,
     category: 'giveaway',
     type: 'giveaway_cancel',
-    title: '🚫 Giveaway abgebrochen',
+    title: L('🚫 Giveaway abgebrochen', '🚫 Giveaway cancelled'),
     color: config.branding.danger,
     fields: [{ name: L('Preis', 'Prize'), value: giveaway.prize, inline: true }],
     actorId: opts.actorId,
@@ -568,6 +630,9 @@ module.exports = {
   ticketOverridesFor,
   cancelGiveaway,
   refreshGiveawayMessage,
+  scheduleRefresh,
+  pickEligibleWinners,
+  winnerList,
   restoreAll,
   sweep,
   scheduleEnd,
