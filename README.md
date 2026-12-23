@@ -1,8 +1,8 @@
 # 🤖 Discord Bot V1 – Bot + Web-Dashboard
 
 Ein modularer Discord-Bot mit **Ticketsystem**, **Giveaway-System** (inkl. automatischer
-Gewinnerrolle mit 24-Stunden-Ablauf) und **Bewerbungssystem** – komplett steuerbar über ein
-modernes **Web-Dashboard** mit **Discord-OAuth2-Login**.
+Gewinnerrolle mit 24-Stunden-Ablauf), **Bewerbungssystem**, Moderation, Musik, Level und mehr –
+komplett steuerbar über ein modernes **Web-Dashboard** mit **Discord-OAuth2-Login**.
 
 Bot und Dashboard laufen in **einem** Node-Prozess und teilen sich dieselbe SQLite-Datenbank.
 
@@ -24,7 +24,7 @@ Bot und Dashboard laufen in **einem** Node-Prozess und teilen sich dieselbe SQLi
 ## Funktionen
 
 ### 🎫 Tickets
-- Konfigurierbares Ticket-Panel (Titel/Text/Button) über Dashboard oder `/ticket panel`
+- Konfigurierbares Ticket-Panel (Titel/Text/Button) über das Dashboard
 - Ticket-Kanal wird automatisch in der eingestellten Kategorie erstellt
 - Nur Ersteller + Support-Rolle sehen den Kanal
 - Verwaltungs-Buttons: **📌 Übernehmen**, **🔒 Schließen**, **🔓 Wieder öffnen**, **🗑️ Löschen**
@@ -33,7 +33,7 @@ Bot und Dashboard laufen in **einem** Node-Prozess und teilen sich dieselbe SQLi
 - Limit „max. Tickets pro Benutzer“
 
 ### 🎉 Giveaways
-- Start über `/giveaway start` **oder** Dashboard
+- Start über das Dashboard
 - Einstellbar: Preis, Dauer, Gewinneranzahl, Kanal, benötigte Rolle, Gewinnerrolle + deren Dauer
 - Automatische Auslosung bei Ablauf, Ansage im Kanal
 - Dashboard: erstellen, bearbeiten, verlängern, sofort beenden, abbrechen, **neu auslosen**, Gewinner-Historie
@@ -67,6 +67,11 @@ Aufgebaut wie ein Bewerbungs-Bot: **Bewerbungen** (Formulare) · **Panels** · *
   **optional** (pro Bewerbung, sonst Server-Standard, sonst ohne Kategorie); optional öffnet sich der Chat
   automatisch, sobald eine Bewerbung eingeht
 
+### 🧩 Weitere Module
+Im Dashboard pro Server ein- und ausschaltbar: Moderation und Guild Protection (Link-/Einladungsfilter, Spam- und
+Raid-Schutz), Musik, Level, Willkommensnachrichten, Regeln, Vorschläge, private Sprachkanäle, Voice-Support, Clubs,
+Zähl-Spiel, Statistik-Kanäle, Social-Media-Meldungen (Twitch, YouTube, TikTok, RSS), Twitch-Sub-Rollen und ModMail.
+
 ### 📊 Dashboard
 - Discord-OAuth2-Login
 - Es werden nur Server angezeigt, auf denen du **Administrator** oder **Server verwalten** hast
@@ -89,15 +94,17 @@ Aufgebaut wie ein Bewerbungs-Bot: **Bewerbungen** (Formulare) · **Panels** · *
 
 | Bereich      | Verwendung |
 |--------------|------------|
-| Laufzeit     | Node.js ≥ 18.17 (empfohlen: 20 oder neuer) |
+| Laufzeit     | Node.js ≥ 18.17 – für Musik **22 oder neuer** (empfohlen) |
 | Bot          | discord.js v14 |
 | Datenbank    | SQLite über `better-sqlite3` (synchron, keine Extra-DB nötig) |
 | Web          | Express 4 + EJS (serverseitig gerendert) + Vanilla-JS-Frontend |
 | Login        | Discord OAuth2 (`identify`, `guilds`) – ohne Zusatz-Library |
 | Sessions     | `express-session` + `better-sqlite3-session-store` |
 
-> **Keine privilegierten Gateway-Intents nötig.** Der Bot nutzt nur den `Guilds`-Intent;
-> Mitglieder werden bei Bedarf per REST nachgeladen.
+> **Privilegierte Gateway-Intents:** Standardmäßig nutzt der Bot *Server Members* (Auto-Rolle, Willkommen, Raid-Schutz)
+> und *Message Content* (Zähl-Spiel, Vorschläge, Link-Filter). Beide müssen im Developer Portal eingeschaltet sein,
+> sonst startet der Bot nicht. Ohne sie: `INTENT_GUILD_MEMBERS=false` bzw. `INTENT_MESSAGE_CONTENT=false` in der `.env` –
+> die genannten Funktionen fallen dann weg.
 
 ---
 
@@ -119,13 +126,14 @@ Discord Bot V1/
 │   │   ├── schema.sql           # Tabellen
 │   │   └── models/              # Datenzugriff (settings, tickets, giveaways, …)
 │   ├── handlers/loaders.js      # Lädt Commands / Events / Komponenten
-│   ├── commands/                # /ping /help /ticket /giveaway /application
+│   ├── commands/                # Slash-Commands, nach Bereichen sortiert
 │   ├── components/
 │   │   ├── buttons/             # Ticket-/Giveaway-/Bewerbungs-Buttons
 │   │   └── modals/              # Bewerbungs-Modals
 │   ├── events/                  # ready, interactionCreate, guildCreate/Delete
 │   ├── services/                # Kernlogik (ticket, giveaway, temporaryRole, …)
 │   └── utils/                   # embeds, permissions, time, logger
+├── test/                        # Automatische Tests (npm test)
 ├── dashboard/
 │   ├── server.js                # Express-App
 │   ├── routes/                  # auth, pages, api
@@ -141,7 +149,7 @@ Discord Bot V1/
 ## Installation Schritt für Schritt
 
 ### 1. Node.js installieren
-Lade **Node.js 20 LTS oder neuer** von <https://nodejs.org> und installiere es.
+Lade **Node.js 22 LTS oder neuer** von <https://nodejs.org> und installiere es.
 Prüfen im Terminal / in PowerShell:
 ```bash
 node -v
@@ -165,7 +173,8 @@ npm install
 ### 5. Bot erstellen
 1. Reiter **Bot** → **Add Bot**.
 2. **Reset Token** → Token kopieren → das ist `DISCORD_TOKEN` (**geheim!**).
-3. „Public Bot“ kannst du anlassen. **Privileged Intents werden nicht benötigt.**
+3. „Public Bot“ kannst du anlassen. 
+4. Unter **Privileged Gateway Intents** *Server Members Intent* und *Message Content Intent* einschalten.
 
 ### 6. OAuth2 konfigurieren
 1. Reiter **OAuth2** → **Client Secret** → **Reset Secret** → kopieren → das ist `CLIENT_SECRET`.
@@ -270,6 +279,11 @@ gespeichert und nie zwischen Servern geteilt.
 
 ## Testen
 
+**Automatisch:** `npm test` prüft die Kernfunktionen und das Dashboard mit einer eigenen, leeren Datenbank –
+ohne Bot-Token und ohne Verbindung zu Discord. Vor jedem Update auf dem Server lohnt sich ein kurzer Lauf.
+
+**Von Hand auf einem Test-Server:**
+
 **Tickets**
 1. Panel senden → auf *Ticket erstellen* klicken → Kanal erscheint in der Kategorie.
 2. *Übernehmen*, *Schließen*, *Wieder öffnen*, *Löschen* durchklicken.
@@ -285,7 +299,7 @@ gespeichert und nie zwischen Servern geteilt.
 
 **Bewerbungen**
 1. Bewerbungsart „Support“ + 2–3 Fragen anlegen, System aktivieren, Panel senden.
-2. Auf den Positions-Button klicken → Modal ausfüllen → Bewerbung erscheint im Channel + Dashboard.
+2. Auf den Positions-Button klicken → *Starten* → Fragen per Direktnachricht beantworten → Bewerbung erscheint im Channel + Dashboard.
 3. *Annehmen* → Bewerber bekommt DM (und ggf. die Annahme-Rolle).
 
 **Health-Check:** <http://localhost:3000/health>
@@ -297,6 +311,7 @@ gespeichert und nie zwischen Servern geteilt.
 | Problem | Lösung |
 |---|---|
 | `Konfiguration unvollständig` beim Start | Fehlende Werte in `.env` ergänzen (Name wird genannt). |
+| `Used disallowed intents` beim Start | *Server Members* und *Message Content* im Developer Portal → Bot einschalten (siehe Schritt 5). |
 | Slash-Commands erscheinen nicht | `npm run deploy` mit gesetzter `DEV_GUILD_ID`, oder ~1 h auf globalen Deploy warten. Discord-Client neu starten. |
 | Login-Fehler „redirect_uri“ | `OAUTH_REDIRECT_URI` in `.env` **und** im Developer Portal → OAuth2 → Redirects müssen identisch sein. |
 | „Die Bot-Rolle steht nicht über der Zielrolle“ | Bot-Rolle in den Servereinstellungen höher ziehen. |
